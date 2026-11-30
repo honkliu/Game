@@ -122,7 +122,7 @@ try {
       assert.equal((await canvas()).focus, 1);
     }],
     ['Ctrl+W pops a three-cell stack before advancing, even when the page traps keys', async () => {
-      await app.invoke('shell_canvas', { operation: 'open', cols: 3, rows: 1, urls: [url('stack-source')] });
+      const grid = await app.invoke('shell_canvas', { operation: 'open', cols: 3, rows: 1, urls: [url('stack-source')] });
       const opener = await app.pageWith(/\/stack-source$/);
       await opener.waitForSelector('h1');
       for (const [name, cell] of [['stack-older', 1], ['stack-neighbor', 2], ['stack-latest', 1]]) {
@@ -157,7 +157,7 @@ try {
       press(87);
       await waitFor(async () => (await canvas()).cells.every(cell => cell.tab_id === null));
       press(87);
-      await waitFor(async () => (await canvas()) === null);
+      await waitFor(async () => !(await tabs()).tabs.some(tab => tab.tab_id === grid.canvas_id));
     }],
     ['Ctrl+W closes a standalone tab from an editable page', async () => {
       const opened = await app.invoke('shell_tab', { operation: 'open', url: url('editable') });

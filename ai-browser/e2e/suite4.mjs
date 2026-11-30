@@ -20,8 +20,8 @@ const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h 
 
 let cv;
 
-await run([
-  ['create a 3x2 canvas with six live pages', async () => {
+const failed = await run([
+  ['create a 2x3 canvas with six live pages', async () => {
     const r = await app.invoke('shell_canvas', { operation: 'open', cols: 3, rows: 2, urls: six });
     assert.equal(r.tab_ids.length, 6);
     await waitFor(async () => six.every((_, i) => livePage(i + 1)));
@@ -30,6 +30,7 @@ await run([
     assert.equal(cv.rows, 2);
     assert.equal(cv.capacity, 6);
     assert.equal(cv.cells.filter((c) => c.tab_id != null).length, 6);
+    await app.shell.getByText('Canvas 2×3 · 6/6', { exact: true }).waitFor();
   }],
 
   ['cells are laid out without overlap inside the window', async () => {
@@ -114,7 +115,10 @@ await run([
 
   ['a page beyond capacity is refused', async () => {
     await assert.rejects(app.invoke('shell_canvas', { operation: 'cell_open', url: pageUrl(7) }), /fit|full|capacity|empty/i);
-    await assert.rejects(app.invoke('shell_canvas', { operation: 'open', cols: 5, rows: 5 }), /at most|columns|rows|fit/i);
+    for (const operation of ['open', 'layout_set']) {
+      await assert.rejects(app.invoke('shell_canvas', { operation, rows: 3, cols: 4 }), /rows/);
+      await assert.rejects(app.invoke('shell_canvas', { operation, rows: 2, cols: 7 }), /columns/);
+    }
   }],
 
   ['clearing a cell leaves an empty slot that can be refilled', async () => {
@@ -191,7 +195,7 @@ await run([
     await waitFor(async () => [0, 2].includes((await canvas()).focus), 8000);
   }],
 
-  ['blank pages: a real click on each cell of a 3x2 focuses exactly that cell', async () => {
+  ['blank pages: a real click on each cell of a 2x3 focuses exactly that cell', async () => {
     await app.invoke('shell_canvas', { operation: 'open', cols: 3, rows: 2 });
     for (let i = 1; i < 6; i++) await app.invoke('shell_canvas', { operation: 'cell_focus', cell: i });
     await sleep(1500);
@@ -218,8 +222,19 @@ await run([
     assert.equal(rows, 1);
     assert.equal(await app.shell.evaluate(() => document.getElementById('canvas-layer').hidden), true);
   }],
+
+  ['the canvas pickers use rows × columns and support six columns', async () => {
+    await app.shell.locator('#new-canvas').click();
+    await app.shell.getByRole('menuitem', { name: '1 × 6 canvas (6 pages)', exact: true }).click();
+    cv = await waitFor(async () => { const s = await canvas(); return s?.capacity === 6 && s; });
+    assert.deepEqual([cv.rows, cv.cols], [1, 6]);
+    await app.shell.locator('#cv-layout').click();
+    await app.shell.getByRole('menuitem', { name: 'Layout 2 × 6', exact: true }).click();
+    cv = await waitFor(async () => { const s = await canvas(); return s?.capacity === 12 && s; });
+    assert.deepEqual([cv.rows, cv.cols], [2, 6]);
+  }],
 ]);
 
 await app.close();
 fx.close();
-process.exit(0);
+process.exit(failed ? 1 : 0);

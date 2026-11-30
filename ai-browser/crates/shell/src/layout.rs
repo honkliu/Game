@@ -262,7 +262,7 @@ fn row_shares(col_ws: &[Vec<f64>], row: usize, cols: usize) -> Vec<f64> {
     shares(col_ws.get(row).map_or(&[][..], Vec::as_slice), cols)
 }
 
-/// The dividers of a `cols × rows` grid laid over `area` (not for a zoomed canvas).
+/// The dividers of a `rows × cols` grid laid over `area` (not for a zoomed canvas).
 /// Every row has its own column dividers, so rows resize independently.
 pub fn canvas_dividers(area: Rc, cols: usize, rows: usize, col_ws: &[Vec<f64>], row_h: &[f64]) -> Vec<Divider> {
     let (cols, rows) = (cols.max(1), rows.max(1));
@@ -299,7 +299,7 @@ pub fn drag_divider(weights: &[f64], n: usize, index: usize, pos: f64, origin: i
     s
 }
 
-/// Tile `cols × rows` cells over the page area, row-major. With `zoom = Some(i)` that cell
+/// Tile `rows × cols` cells over the page area, row-major. With `zoom = Some(i)` that cell
 /// fills the whole area and the others are hidden. The cells always tile exactly: no
 /// cell overlaps another and none leaves the area.
 pub fn canvas_cells(

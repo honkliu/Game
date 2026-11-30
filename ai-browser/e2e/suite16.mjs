@@ -78,7 +78,7 @@ try {
       assert.equal((await canvas()).cells[3].tab_id, source);
       assert.deepEqual((await canvas()).cells.map(c => c.url), [12, 10, 11, 4].map(url));
     }],
-    ['restart preserves layers and empty focus, and migrates old new-tab placeholders', async () => {
+    ['restart preserves layers and focus while migrating legacy three-row layouts and placeholders', async () => {
       const layered = await canvas();
       const empty = await app.invoke('shell_canvas', { operation: 'open', cols: 2, rows: 2 });
       await app.invoke('shell_canvas', { operation: 'cell_focus', cell: 3 });
@@ -89,14 +89,18 @@ try {
       const sessionPath = path.join(app.data, 'session.json');
       const session = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
       const grid = session.tabs.find(t => t.id === empty.canvas_id).canvas;
+      grid.rows = 3;
+      grid.cells.push(null, null);
       const id = Math.max(...session.tabs.map(t => t.id)) + 1;
       session.tabs.push({ id, url: 'native://newtab', member_of: empty.canvas_id });
       grid.cells[1] = id;
       fs.writeFileSync(sessionPath, JSON.stringify(session));
       app = await launch({ debugPort, withProvider: false, profilePath });
       await waitFor(async () => (await canvas())?.id === empty.canvas_id);
-      assert.equal((await canvas()).focus, 3);
-      assert.ok((await canvas()).cells.every(c => c.tab_id === null));
+      const restored = await canvas();
+      assert.deepEqual([restored.rows, restored.cols, restored.capacity], [2, 3, 6]);
+      assert.equal(restored.focus, 3);
+      assert.ok(restored.cells.every(c => c.tab_id === null));
       await app.invoke('shell_ui', { operation: 'shortcut', name: 'next_tab' });
       assert.notEqual((await canvas())?.id, empty.canvas_id);
       await app.invoke('shell_tab', { operation: 'activate', tab_id: empty.canvas_id });

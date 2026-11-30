@@ -1,6 +1,6 @@
 //! Canvas tabs: one tab that is a grid of live pages.
 //!
-//! A canvas (`Tab::canvas`) owns up to `cols × rows` cells. Every occupied cell is an
+//! A canvas (`Tab::canvas`) owns up to `rows × cols` cells. Every occupied cell is an
 //! ordinary tab with `member_of` set, so navigation, titles, history, find and the
 //! assistant's tools keep working per page; the rail simply does not list cells.
 //! `AppState::active` is always the *focused cell* while a canvas is shown, so the
@@ -165,7 +165,7 @@ impl AppState {
 
     fn canvas_retitle(&mut self, id: TabId) {
         let Some(cv) = self.canvas_of(id) else { return };
-        let title = format!("Canvas {}×{} · {}/{}", cv.cols, cv.rows, cv.occupied(), cv.capacity());
+        let title = format!("Canvas {}×{} · {}/{}", cv.rows, cv.cols, cv.occupied(), cv.capacity());
         if let Some(t) = self.tabs.get_mut(id) {
             t.title = title;
         }
@@ -301,9 +301,9 @@ impl AppState {
         let (cols, rows) = (dim("cols", tabs::CANVAS_DEFAULT.0), dim("rows", tabs::CANVAS_DEFAULT.1));
         if !(1..=tabs::CANVAS_MAX_COLS).contains(&cols) || !(1..=tabs::CANVAS_MAX_ROWS).contains(&rows) {
             return Err(format!(
-                "a canvas is 1..{} columns by 1..{} rows",
-                tabs::CANVAS_MAX_COLS,
-                tabs::CANVAS_MAX_ROWS
+                "a canvas is 1..{} rows by 1..{} columns",
+                tabs::CANVAS_MAX_ROWS,
+                tabs::CANVAS_MAX_COLS
             ));
         }
         let urls: Vec<String> = p
@@ -312,7 +312,7 @@ impl AppState {
             .map(|a| a.iter().filter_map(Value::as_str).map(|u| self.resolve_typed(u)).collect())
             .unwrap_or_default();
         if urls.len() > cols * rows {
-            return Err(format!("{} pages do not fit a {cols}×{rows} canvas (at most {})", urls.len(), cols * rows));
+            return Err(format!("{} pages do not fit a {rows}×{cols} canvas (at most {})", urls.len(), cols * rows));
         }
         let id = self.tabs.alloc_id();
         let mut tab = Tab::new(id, tabs::CANVAS_URL);
@@ -345,7 +345,7 @@ impl AppState {
                 .ok_or_else(|| format!("the canvas is full: at most {} pages", cv.capacity()))?,
         };
         if cell >= cv.capacity() {
-            return Err(format!("cell {cell} is outside the {}×{} canvas (at most {} pages)", cv.cols, cv.rows, cv.capacity()));
+            return Err(format!("cell {cell} is outside the {}×{} canvas (at most {} pages)", cv.rows, cv.cols, cv.capacity()));
         }
         let slot = cv.cells[cell];
         let page = match slot {
@@ -454,9 +454,9 @@ impl AppState {
         let (cols, rows) = (get("cols", cv.cols), get("rows", cv.rows));
         if !(1..=tabs::CANVAS_MAX_COLS).contains(&cols) || !(1..=tabs::CANVAS_MAX_ROWS).contains(&rows) {
             return Err(format!(
-                "a canvas is 1..{} columns by 1..{} rows",
-                tabs::CANVAS_MAX_COLS,
-                tabs::CANVAS_MAX_ROWS
+                "a canvas is 1..{} rows by 1..{} columns",
+                tabs::CANVAS_MAX_ROWS,
+                tabs::CANVAS_MAX_COLS
             ));
         }
         let dropped = match self.tabs.get_mut(canvas).and_then(|t| t.canvas.as_mut()) {
@@ -526,6 +526,15 @@ impl AppState {
                 layers.push(stack);
             }
             if let Some(cv) = self.tabs.get_mut(c).and_then(|t| t.canvas.as_mut()) {
+                if cv.rows > tabs::CANVAS_MAX_ROWS {
+                    // Reflow legacy layouts without moving pages or stacks relative to cell indexes.
+                    cv.cols = cv.capacity().div_ceil(tabs::CANVAS_MAX_ROWS).min(tabs::CANVAS_MAX_COLS);
+                    cv.rows = tabs::CANVAS_MAX_ROWS;
+                    cells.resize(cv.capacity(), None);
+                    layers.resize_with(cv.capacity(), Vec::new);
+                    cv.col_ws.clear();
+                    cv.row_h.clear();
+                }
                 cv.cells = cells;
                 cv.layers = layers;
                 cv.focus = cv.focus.min(cv.capacity().saturating_sub(1));

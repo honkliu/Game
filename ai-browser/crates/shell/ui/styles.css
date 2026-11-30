@@ -513,6 +513,8 @@ kbd {
   position: fixed;
   z-index: 90;
   min-width: 200px;
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
   background: var(--bg-overlay);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);

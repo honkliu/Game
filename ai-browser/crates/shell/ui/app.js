@@ -550,21 +550,21 @@ import { bridge } from './sidebar/mcp.js';
     updateChrome();
   }
 
-  // ── item menu (§3.5 Space, max 8 items, one level) ───────────────────
+  // ── item menu (§3.5 Space, one level) ────────────────────────────────
   // Each site gets its own tab colour (stable per host); a canvas has its own.
   function tabHue(t) {
     // Golden-angle steps keep neighbouring tab ids visibly different; the colour is stable per tab.
     return (Number(t.id) * 137.508 + 20) % 360 | 0;
   }
 
-  const GRIDS = [[2, 1], [1, 2], [2, 2], [3, 1], [3, 2], [4, 1], [4, 2], [4, 3]];
+  const GRIDS = [1, 2].flatMap(rows => [1, 2, 3, 4, 5, 6].map(cols => ({ rows, cols })));
   function openItemMenu(t, x, y, custom) {
     closeMonitorPicker();
     const isCanvas = !!(t && t.canvas);
     const items = custom || (isCanvas ? [
       { label: 'Zoom focused page', run: () => invoke('shell_canvas', { operation: 'zoom', canvas_id: t.id }) },
-      ...GRIDS.map(([c, r]) => ({
-        label: `Layout ${c} × ${r}`, run: () => invoke('shell_canvas', { operation: 'layout_set', canvas_id: t.id, cols: c, rows: r }),
+      ...GRIDS.map(({ rows, cols }) => ({
+        label: `Layout ${rows} × ${cols}`, run: () => invoke('shell_canvas', { operation: 'layout_set', canvas_id: t.id, rows, cols }),
       })),
       { sep: true },
       { label: 'Close canvas', run: () => invoke('shell_tab', { operation: 'close', tab_id: t.id }), danger: true },
@@ -598,7 +598,7 @@ import { bridge } from './sidebar/mcp.js';
     el.itemMenu.hidden = false;
     invoke('shell_ui', { operation: 'menu_set', open: true });
     el.itemMenu.style.left = `${Math.min(x, window.innerWidth - 220)}px`;
-    el.itemMenu.style.top = `${Math.min(y, window.innerHeight - 200)}px`;
+    el.itemMenu.style.top = `${Math.max(4, Math.min(y, window.innerHeight - el.itemMenu.offsetHeight - 4))}px`;
     const first = el.itemMenu.querySelector('.menu-item');
     if (first) first.focus();
   }
@@ -881,8 +881,9 @@ import { bridge } from './sidebar/mcp.js';
   el.newTab.addEventListener('click', () => invoke('shell_tab', { operation: 'open' }));
   el.newCanvas.addEventListener('click', () => {
     const r = el.newCanvas.getBoundingClientRect();
-    openItemMenu(null, r.left, r.bottom + 2, GRIDS.map(([c, r2]) => ({
-      label: `${c} × ${r2} canvas  (${c * r2} pages)`, run: () => invoke('shell_canvas', { operation: 'open', cols: c, rows: r2 }),
+    openItemMenu(null, r.left, r.bottom + 2, GRIDS.map(({ rows, cols }) => ({
+      label: `${rows} × ${cols} canvas  (${rows * cols} ${rows * cols === 1 ? 'page' : 'pages'})`,
+      run: () => invoke('shell_canvas', { operation: 'open', rows, cols }),
     })));
   });
   $('#cv-zoom').addEventListener('click', () => invoke('shell_canvas', { operation: 'zoom' }));

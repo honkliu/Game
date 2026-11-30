@@ -55,9 +55,9 @@ pub struct Group {
     pub collapsed: bool,
 }
 
-/// Most columns/rows a canvas may have: at most 12 pages, 6 by default (3×2).
-pub const CANVAS_MAX_COLS: usize = 4;
-pub const CANVAS_MAX_ROWS: usize = 3;
+/// Canvas capacity is at most 12 pages, 6 by default (2 rows × 3 columns).
+pub const CANVAS_MAX_COLS: usize = 6;
+pub const CANVAS_MAX_ROWS: usize = 2;
 pub const CANVAS_DEFAULT: (usize, usize) = (3, 2);
 /// The URL of a canvas tab. A canvas has no page of its own: its cells do.
 pub const CANVAS_URL: &str = "native://canvas";

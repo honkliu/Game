@@ -17,7 +17,7 @@ A canvas is a grid of **live, interactive webpages**, not a collection of screen
 
 ### Create and shape a workspace
 
-Choose **New canvas**, then select a grid. Click a cell and use the address bar to open its page. Use **Canvas layout** to change the arrangement as the task grows.
+Choose **New canvas**, then select a grid in **rows × columns** order, with up to 2 rows and 6 columns. Click a cell and use the address bar to open its page. Use **Canvas layout** to change the arrangement as the task grows.
 
 Drag the dividers to give a detailed page more room; double-click a divider to restore equal proportions. **Zoom canvas page** enlarges the focused page, then returns you to the grid when used again. The canvas close-page control closes the focused page; **Close canvas** is a separate action in the canvas menu.
 
