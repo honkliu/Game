@@ -7,6 +7,8 @@ import { chromium } from 'playwright';
 const origin = 'http://127.0.0.1:4179';
 const folder = 'C:\\Files';
 const child = `${folder}\\Folder`;
+const spacedParent = `${folder}\\An exceptionally long parent directory with more words`;
+const spacedFolder = `${spacedParent}\\my directory`;
 const malicious = '<img src=x onerror=alert(1)>.txt';
 const literal = '<script>window.injected = true</script> & <img src=x onerror=alert(1)>';
 const markdown = '# Local Markdown\n\n**Bold** and *italic* and ~~old~~.\n\n- First item\n- Second item\n\n| Name | Value |\n| --- | --- |\n| Example | 42 |\n\n> A quotation\n\n```python\nprint("hello")\n```\n\n![Local image](picture.png)\n\n![Remote image](https://example.com/image.png)\n\n[Related file](Folder/inside.txt)\n\n[Encoded file](Child%20%23%20%2B/note%20%23.txt)\n\n[Website](https://example.com/)\n\n[Jump to title](#local-markdown)\n\n[Unsafe link](javascript:alert(1))\n\n<script>window.markdownExecuted = true</script>\n\n<img src=x onerror="window.markdownExecuted=true">\n\n```text\nPartial';
@@ -64,6 +66,12 @@ const mock = async args => {
     }
     case 'list': {
       if (listFailure) throw new Error('Folder could not be read');
+      if (args.path === spacedParent || args.path === spacedFolder) return {
+        path: args.path, parent: args.path === spacedFolder ? spacedParent : folder,
+        entries: args.path === spacedParent ? [entry('my directory', 'directory', null, spacedParent)] : [], total: args.path === spacedParent ? 1 : 0,
+        next_offset: null, breadcrumbs: [{ name: 'C:', path: 'C:\\' }, { name: 'Files', path: folder },
+          { name: spacedParent.split('\\').pop(), path: spacedParent }, ...(args.path === spacedFolder ? [{ name: 'my directory', path: spacedFolder }] : [])],
+      };
       if (args.path === gallery) return { path: gallery, parent: 'C:\\', entries: galleryItems, total: galleryItems.length,
         next_offset: null, breadcrumbs: [{ name: 'C:', path: 'C:\\' }, { name: 'Gallery', path: gallery }] };
       const source = args.path === creationFolder ? createdItems : args.path === pasteFolder ? pastedItems : args.path === child ? [] : items;
@@ -121,7 +129,7 @@ const mock = async args => {
     default: throw new Error(`Unexpected operation: ${args.operation}`);
   }
 };
-const assets = new Map(await Promise.all(['files.html', 'files.css', 'files-loader.js', 'files.js', 'file-image-previews.js', 'file-text-editor.js'].map(async name => [
+const assets = new Map(await Promise.all(['files.html', 'files.css', 'files-loader.js', 'files.js', 'file-columns.js', 'file-image-previews.js', 'file-text-editor.js'].map(async name => [
   `/pages/${name}`, await readFile(fileURLToPath(new URL(`../crates/shell/ui/pages/${name}`, import.meta.url))),
 ])));
 const pageContext = await readFile(new URL('../crates/shell/src/ai/page_context.js', import.meta.url), 'utf8');
@@ -229,6 +237,44 @@ try {
     await page.getByRole('button', { name: 'Try again', exact: true }).click();
     await page.locator('#error').waitFor({ state: 'hidden' });
   });
+  await check('spaced folder paths stay visible and clicking the path edits its complete value', async () => {
+    await page.setViewportSize({ width: 720, height: 800 });
+    try {
+      await go(spacedFolder);
+      const current = page.locator('#breadcrumbs [aria-current="location"]');
+      assert.equal(await current.textContent(), 'my directory');
+      assert.equal(await current.evaluate(button => {
+        const range = document.createRange(); range.selectNodeContents(button);
+        const text = range.getBoundingClientRect(), bar = button.parentElement.getBoundingClientRect();
+        return text.left >= bar.left && text.right <= bar.right;
+      }), true, 'the current folder name must not be clipped by its ancestors');
+      await page.evaluate(() => { window.pathBar = document.querySelector('.address'); window.pathDocument = document; });
+      await current.click();
+      assert.equal(await page.locator('#path-form').isVisible(), true);
+      assert.equal(await page.getByLabel('Full folder path').inputValue(), spacedFolder);
+      assert.deepEqual(await page.locator('#path').evaluate(input => [input.selectionStart, input.selectionEnd]), [0, spacedFolder.length]);
+      await page.getByLabel('Full folder path').fill(spacedParent);
+      await page.getByLabel('Full folder path').press('Enter');
+      await page.waitForURL(url => url.searchParams.get('path') === spacedParent);
+      await page.locator('#loading').waitFor({ state: 'hidden' });
+      assert.equal(last('stat').path, spacedParent);
+      assert.equal(last('list').path, spacedParent);
+      assert.equal(await page.locator('#path').inputValue(), spacedParent);
+      assert.equal(await page.evaluate(() => window.pathBar === document.querySelector('.address') && window.pathDocument === document), true);
+      await page.locator('#breadcrumbs').getByRole('button', { name: 'Files', exact: true }).click();
+      await page.waitForURL(url => url.searchParams.get('path') === folder);
+      await page.locator('#loading').waitFor({ state: 'hidden' });
+      const bar = await page.locator('#breadcrumbs').boundingBox();
+      await page.locator('#breadcrumbs').click({ position: { x: bar.width - 4, y: bar.height / 2 } });
+      assert.equal(await page.getByLabel('Full folder path').inputValue(), folder);
+      await page.getByLabel('Full folder path').fill('unfinished path');
+      await page.getByLabel('Search filenames').click();
+      assert.equal(await page.locator('#path-form').isVisible(), false);
+      await page.locator('#breadcrumbs [aria-current="location"]').click();
+      assert.equal(await page.getByLabel('Full folder path').inputValue(), folder);
+      await page.keyboard.press('Escape');
+    } finally { await page.setViewportSize({ width: 1160, height: 800 }); }
+  });
   await check('literal filenames, pagination, sorting, search and keyboard selection', async () => {
     await go(folder);
     assert.equal(await page.locator('#entries tr').count(), 2);
@@ -322,6 +368,42 @@ try {
     assert.equal(await page.getByLabel('Full folder path').evaluate(input => input === document.activeElement), true);
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#path-form').isVisible(), false);
+  });
+  await check('details columns resize independently and retain widths across folders and layouts', async () => {
+    await go(folder);
+    const sizes = () => page.locator('#file-list thead th').evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width));
+    const before = await sizes();
+    const lists = calls.filter(call => call.operation === 'list').length;
+    const handle = page.getByRole('separator', { name: 'Resize Name column', exact: true });
+    const grip = await handle.boundingBox();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + grip.width / 2 + 160, grip.y + grip.height / 2, { steps: 5 });
+    await page.mouse.up();
+    const after = await sizes();
+    assert(Math.abs(after[0] - before[0] - 160) < 2);
+    for (let index = 1; index < before.length; index++) assert(Math.abs(after[index] - before[index]) < 2);
+    assert.equal(calls.filter(call => call.operation === 'list').length, lists, 'resizing must not sort or reload');
+    assert.equal(await page.locator('main').evaluate(main => main.scrollWidth > main.clientWidth), true);
+    assert.equal(await page.locator('html').evaluate(root => root.classList.contains('resizing-columns')), false);
+    const date = page.getByRole('separator', { name: 'Resize Date modified column', exact: true });
+    await date.press('ArrowRight');
+    assert(Math.abs((await sizes())[1] - after[1] - 10) < 2);
+    await date.press('ArrowLeft');
+    await page.getByLabel('Search filenames').fill('Folder');
+    await page.waitForFunction(() => document.querySelector('#status').textContent.includes('1 of 1'));
+    await page.locator('#entries tr').filter({ hasText: 'Folder' }).dblclick();
+    await page.waitForURL(url => url.searchParams.get('path') === child);
+    await page.locator('#loading').waitFor({ state: 'hidden' });
+    assert(Math.abs((await sizes())[0] - after[0]) < 2);
+    await page.getByRole('button', { name: 'Grid view', exact: true }).click();
+    assert.equal(await page.locator('#file-list table').evaluate(table => table.getBoundingClientRect().width <= document.querySelector('main').clientWidth), true);
+    await page.getByRole('button', { name: 'Details view', exact: true }).click();
+    assert(Math.abs((await sizes())[0] - after[0]) < 2);
+    await page.locator('[data-sort="name"]').click();
+    await page.locator('#loading').waitFor({ state: 'hidden' });
+    assert.equal(last('list').sort, 'name');
+    assert.equal(last('list').descending, true);
   });
   await check('supported files open through host with explicit destinations and copy path', async () => {
     await go(folder);

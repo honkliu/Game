@@ -1,6 +1,7 @@
 import { bridge } from '../sidebar/mcp.js';
 import { createImagePreviews } from './file-image-previews.js';
 import { createTextEditor } from './file-text-editor.js';
+import { createColumnResizer } from './file-columns.js';
 
 const shell = bridge({ events: false });
 const $ = id => document.getElementById(id);
@@ -16,6 +17,8 @@ let createKind;
 let creating = false;
 let clipboardRequest = 0;
 let textRender = 0;
+let breadcrumbKey = '';
+createColumnResizer(document.querySelector('#file-list table'));
 const textEditor = createTextEditor($('text-preview'), {
   saveButton: $('save-text'), undoButton: $('undo-text'), status: $('edit-status'),
   onChange(text, dirty) {
@@ -168,6 +171,9 @@ function renderLocations(locations) {
   }
 }
 function breadcrumbs(crumbs) {
+  const key = JSON.stringify(crumbs);
+  if (key === breadcrumbKey) return;
+  breadcrumbKey = key;
   $('breadcrumbs').replaceChildren();
   for (const [index, crumb] of crumbs.entries()) {
     if (index) {
@@ -181,9 +187,10 @@ function breadcrumbs(crumbs) {
     button.textContent = crumb.name;
     button.title = crumb.path;
     if (index === crumbs.length - 1) button.setAttribute('aria-current', 'location');
-    button.addEventListener('click', () => userNavigate(crumb.path));
+    button.addEventListener('click', () => index === crumbs.length - 1 ? editPath() : userNavigate(crumb.path));
     $('breadcrumbs').append(button);
   }
+  $('breadcrumbs').scrollLeft = $('breadcrumbs').scrollWidth;
 }
 function bytes(size) {
   if (size == null) return '—';
@@ -563,6 +570,15 @@ addEventListener('popstate', () => {
 });
 $('edit-path').addEventListener('click', editPath);
 $('choose-path').addEventListener('click', editPath);
+document.querySelector('.address').addEventListener('click', event => {
+  if (!event.target.closest('button, input, form')) editPath();
+});
+$('path-form').addEventListener('focusout', event => {
+  if ($('path-form').contains(event.relatedTarget)) return;
+  $('path-form').hidden = true;
+  $('path').value = state.path || '';
+});
+new ResizeObserver(() => { $('breadcrumbs').scrollLeft = $('breadcrumbs').scrollWidth; }).observe($('breadcrumbs'));
 $('command-open').addEventListener('click', () => attempt(() => open(state.entries[state.selected])));
 $('copy-files').addEventListener('click', () => {
   const entry = state.entries[state.selected];
