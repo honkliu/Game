@@ -1,5 +1,4 @@
 import { bridge } from '../sidebar/mcp.js';
-import { renderMarkdown, renderDiagrams } from '../sidebar/file-markdown.js';
 import { createImagePreviews } from './file-image-previews.js';
 import { createTextEditor } from './file-text-editor.js';
 
@@ -16,6 +15,7 @@ let menuEntry;
 let createKind;
 let creating = false;
 let clipboardRequest = 0;
+let textRender = 0;
 const textEditor = createTextEditor($('text-preview'), {
   saveButton: $('save-text'), undoButton: $('undo-text'), status: $('edit-status'),
   onChange(text, dirty) {
@@ -360,7 +360,8 @@ async function markdownImages(preview) {
     }
   }));
 }
-function renderText() {
+async function renderText() {
+  const render = ++textRender;
   const preview = $('markdown-preview');
   const rendered = state.markdown && !state.source;
   $('text-preview').hidden = rendered;
@@ -369,6 +370,8 @@ function renderText() {
   $('markdown-rendered').setAttribute('aria-pressed', String(!state.source));
   $('markdown-source').setAttribute('aria-pressed', String(state.source));
   if (!rendered) return;
+  const { renderMarkdown, renderDiagrams } = await import('../sidebar/file-markdown.js');
+  if (render !== textRender) return;
   const fragment = renderMarkdown(state.text);
   const anchors = new Set();
   for (const heading of fragment.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
@@ -404,12 +407,12 @@ async function readFile(more = false, limit = 65536) {
       state.text = more ? state.text + result.text : result.text;
       textEditor.load(state.text, result);
       document.title = state.file.name;
-      renderText();
       state.readNext = result.next_offset;
       $('text-controls').hidden = false;
       $('read-more').hidden = state.readNext == null;
       $('viewer-info').textContent = `${bytes(result.size)} · ${result.encoding || 'Text'}${result.truncated ? ' · Partial preview' : ''}`;
       status(result.truncated ? 'Showing part of this file · Load more to continue' : 'File preview');
+      await renderText();
     } else if (result.kind === 'image') {
       if (!/^data:image\/[a-z0-9.+-]+[;,]/i.test(result.data_url)) throw new Error('Invalid image preview data.');
       $('image-controls').hidden = false;
@@ -621,7 +624,7 @@ document.addEventListener('keydown', event => {
 });
 for (const mode of ['rendered', 'source']) $(`markdown-${mode}`).addEventListener('click', () => {
   state.source = mode === 'source';
-  renderText();
+  attempt(renderText);
 });
 $('markdown-preview').addEventListener('click', event => {
   const link = event.target.closest('a[href]');

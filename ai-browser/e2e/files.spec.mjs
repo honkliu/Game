@@ -121,7 +121,7 @@ const mock = async args => {
     default: throw new Error(`Unexpected operation: ${args.operation}`);
   }
 };
-const assets = new Map(await Promise.all(['files.html', 'files.css', 'files.js', 'file-image-previews.js', 'file-text-editor.js'].map(async name => [
+const assets = new Map(await Promise.all(['files.html', 'files.css', 'files-loader.js', 'files.js', 'file-image-previews.js', 'file-text-editor.js'].map(async name => [
   `/pages/${name}`, await readFile(fileURLToPath(new URL(`../crates/shell/ui/pages/${name}`, import.meta.url))),
 ])));
 const pageContext = await readFile(new URL('../crates/shell/src/ai/page_context.js', import.meta.url), 'utf8');
@@ -138,8 +138,16 @@ await context.exposeBinding('__filesMock', async (_source, args) => {
 });
 await context.addInitScript({ content: await readFile(new URL('../crates/shell/ui/selection-edit.js', import.meta.url), 'utf8') });
 await context.exposeBinding('__imageStats', () => ({ active: galleryActive, max: galleryMax }));
+let missingAsset = null;
+let brokenMarkdown = false;
+let markdownRequests = 0;
 await context.route(`${origin}/**`, async route => {
   const pathname = new URL(route.request().url()).pathname;
+  if (pathname === missingAsset) return route.fulfill({ status: 404, body: 'Not found' });
+  if (pathname === '/sidebar/file-markdown.js') {
+    markdownRequests++;
+    if (brokenMarkdown) return route.fulfill({ contentType: 'text/javascript', body: 'import katex from "katex"; export const renderMarkdown = katex; export const renderDiagrams = katex;' });
+  }
   if (pathname === '/sidebar/mcp.js') return route.fulfill({ contentType: 'text/javascript', body: 'export const bridge = () => ({ invoke: (tool, args) => { if (tool !== "shell_files") throw Error(tool); return window.__filesMock(args); } });' });
   const body = assets.get(pathname);
   if (!body) return route.fulfill({ status: 404, body: 'Not found' });
@@ -151,6 +159,7 @@ page.on('pageerror', error => pageErrors.push(error.message));
 const go = async path => {
   calls = [];
   await page.goto(`${origin}/pages/files.html${path ? `?path=${encodeURIComponent(path)}` : ''}`);
+  await page.locator('body:not(.opening)').waitFor();
   await page.locator('#loading').waitFor({ state: 'hidden' });
   await page.locator('#viewer[aria-busy="true"]').waitFor({ state: 'hidden' });
 };
@@ -160,6 +169,39 @@ async function check(name, run) {
   console.log(`PASS ${name}`);
 }
 try {
+  await check('missing bundled modules show an actionable error instead of a blank page', async () => {
+    missingAsset = '/sidebar/mcp.js';
+    await go(folder);
+    assert.equal(await page.locator('#error').isVisible(), true);
+    assert.match(await page.locator('#error-message').textContent(), /Unable to load Files\. Rebuild and reinstall River\./);
+    assert.equal(await page.locator('#status').textContent(), 'Unable to start Files');
+    assert.deepEqual(calls, []);
+    missingAsset = null;
+    await page.getByRole('button', { name: 'Try again', exact: true }).click();
+    await page.locator('#entries tr').first().waitFor();
+    assert.equal(await page.locator('#error').isVisible(), false);
+  });
+  await check('unbundled KaTeX cannot block folders, TXT or PDF; Markdown Source stays available', async () => {
+    brokenMarkdown = true;
+    const before = markdownRequests;
+    try {
+      await go(folder);
+      assert.equal(await page.locator('#entries tr').count(), 2);
+      await go(`${folder}\\plain.py`);
+      assert.equal(await page.locator('#text-preview').inputValue(), literal);
+      await go(`${folder}\\report.pdf`);
+      assert.equal(last('open').destination, 'current');
+      assert.equal(markdownRequests, before);
+      await go(`${folder}\\README.md`);
+      assert.equal(await page.locator('#error').isVisible(), true);
+      assert.match(await page.locator('#error-message').textContent(), /Failed to resolve module specifier "katex"/);
+      await page.getByRole('button', { name: 'Markdown source', exact: true }).click();
+      assert.equal(await page.locator('#error').isVisible(), false);
+      assert.equal(await page.locator('#text-preview').isVisible(), true);
+      assert.equal(await page.locator('#text-preview').inputValue(), markdown);
+      assert.equal(await page.locator('#text-controls').isVisible(), true);
+    } finally { brokenMarkdown = false; }
+  });
   await check('places and typed paths browse directly without sharing controls', async () => {
     await go();
     assert.equal(await page.locator('#welcome').isVisible(), true);
