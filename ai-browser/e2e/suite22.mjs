@@ -101,16 +101,18 @@ try {
       assert.equal(await page.locator('#editor').inputValue(), 'Same sentence. Same sentence.');
     }],
     ['River Agent obtains and applies an exact selection through shared tools', async () => {
+      const revision = 'This revised passage develops the original idea with greater clarity and useful detail. It explains the purpose of the work, highlights practical steps, and encourages steady improvement. By reviewing progress, asking thoughtful questions, and acting on feedback, readers can turn a simple starting point into a stronger result that remains focused, understandable, and genuinely useful over time';
       await select('#editor', 15, 28);
       await app.invoke('shell_agent', { operation: 'config_set', auto_approve: true });
       modelScript = parsed => {
+        assert(parsed.messages.some(message => message.role === 'system' && message.content.includes('# Editing selected text')));
         assert(parsed.tools.some(tool => tool.function?.name === 'shell_page_selection'));
         const tools = parsed.messages.filter(message => message.role === 'tool');
         if (!tools.length) return { tool: { operation: 'get', tab_id: opened.tab_id } };
         if (tools.length === 1) {
           const selection = JSON.parse(tools[0].content);
           assert.equal(selection.text, 'Same sentence');
-          return { tool: { operation: 'replace', tab_id: selection.tab_id, selection_id: selection.selection_id, replacement: 'River revised it' } };
+          return { tool: { operation: 'replace', tab_id: selection.tab_id, selection_id: selection.selection_id, replacement: revision } };
         }
         const result = JSON.parse(tools.at(-1).content);
         assert.equal(result.confirmed, true);
@@ -119,8 +121,8 @@ try {
       await app.invoke('shell_ui', { operation: 'shortcut', name: 'ask_ai' });
       const side = await app.pageWith(/sidebar\.html/);
       await side.waitForFunction(() => !!window.__agentUi);
-      await side.evaluate(() => window.__agentUi.send('Revise the selected passage in place.'));
-      await waitFor(() => page.locator('#editor').inputValue().then(value => value === 'Same sentence. River revised it.'), 'River did not apply the replacement');
+      await side.evaluate(() => window.__agentUi.send('rewite and make it 50+ words'));
+      await waitFor(() => page.locator('#editor').inputValue().then(value => value === `Same sentence. ${revision}.`), 'River did not apply the replacement');
       await waitFor(() => side.evaluate(() => window.__agentUi.messages.some(message => message.role === 'assistant' && message.content?.includes('Revised the selected passage'))), 'River did not finish its answer');
       assert.equal(await page.evaluate(() => window.submitted), undefined);
       assert(calls.some(call => call.messages.some(message => message.role === 'system' && message.content.includes('shell_page_selection'))));

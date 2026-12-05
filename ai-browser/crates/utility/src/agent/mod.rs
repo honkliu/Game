@@ -269,11 +269,14 @@ pub fn system_prompt(store: &Store, params: &Value, loaded: &[String]) -> String
         system.push_str(nav_instructions(mode));
     }
     system.push_str(CANVAS_INSTRUCTIONS);
+    system.push_str(SELECTION_INSTRUCTIONS);
     system.push_str(MARKDOWN_INSTRUCTIONS);
     system
 }
 
 const MARKDOWN_INSTRUCTIONS: &str = "\n\n# Formatting\nWrite every reply in Markdown: short paragraphs, lists, tables, **bold**, `code` and fenced code blocks where they help. Write links as [label](https://full-url); the user can click them to open the page in a new tab. Always use the complete http(s) URL.\n";
+
+const SELECTION_INSTRUCTIONS: &str = concat!("\n\n", include_str!("prompts/selection.md"));
 
 const CANVAS_INSTRUCTIONS: &str = "\n\n# Canvas\nA canvas tab shows a grid of live pages. Layouts are rows × columns (default 2 × 3, maximum 2 × 6). The active page is the focused canvas cell, not the canvas container. For \"current cell\" or \"current tab\", call `shell_page_navigate` without tab_id to target that active page; do not guess an id from previous turns. A canvas container is not a web page; its focused_tab_id identifies the page targeted by page tools. Tabs with a canvas_id and cell identify the individual cells, and cell indices are 0-based. A position written \"(r, c)\" or \"at row r, column c\" is 0-based row then column. When the user asks to open a site at such a position, or in a numbered cell, call `shell_canvas` with operation `cell_open`, `url` and `row`/`col` (or `cell`).\n";
 
@@ -615,6 +618,22 @@ fn lock_vec(v: &Mutex<Vec<String>>) -> Vec<String> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_editing_guidance_survives_custom_system_templates() {
+        let dir = std::env::temp_dir().join(format!("selection-guidance-{}-{}", std::process::id(), now_ms()));
+        let store = Store::new(&dir);
+        let defaults = system_prompt(&store, &json!({}), &[]);
+        assert_eq!(defaults.matches("# Editing selected text").count(), 1);
+        store.save_prompt("system", "Custom writing workflow. {{browser_context}}").unwrap();
+        let custom = system_prompt(&store, &json!({}), &[]);
+        assert!(custom.starts_with("Custom writing workflow."));
+        assert_eq!(custom.matches("# Editing selected text").count(), 1);
+        assert!(custom.contains("The user does not have to say"));
+        assert!(custom.contains("explicit draft-only requests"));
+        assert!(custom.contains("shell_page_selection"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[derive(Default)]
     struct TestShell {

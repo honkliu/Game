@@ -422,7 +422,7 @@ export const SELECTION_PROMPTS: Record<string, string> = {
   explain: 'Explain the selected text.',
   verify: 'Verify the claims in the selected text. Search the web if you need to, and cite sources.',
   translate: 'Translate the selected text into English (or into the other language if it is already English).',
-  rewrite: 'Rewrite the selected text to be clearer and more concise.',
+  rewrite: 'Rewrite the selected text to be clearer and more concise. If it is editable, apply the revision in place using shell_page_selection; otherwise show a draft.',
 };
 
 /** The user acted on a selection in the page while this pane is open. The pane decides

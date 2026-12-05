@@ -26,6 +26,7 @@ Spec: `../ai-native-browser-design-and-engineering-backlog.md`.
 - To replace the agent's DuckDuckGo search with MoonShot: River/洛 > Settings > Tools > Edit `web_search` > **MoonShot search template**, enter your `/v1/search` endpoint and Save. The template uses POST JSON with `mode`, `query`, `offset`, `limit`. Add a **Document lookup template** tool pointed at `/v1/documents/{{document_id}}` for full content. Configuring a tool does not contact its endpoint. The address-bar search template is separate.
 
 ## Bidirectional interaction
+- In Agent mode, rewriting/revising/expanding selected editable text applies the revision by default without requiring the word "replace"; explicit draft-only requests remain drafts. Shared selection guidance is included even with a customized system template, and only confirmed tool results count as applied edits.
 - Browser to AI: page content, form field values (passwords hidden), selection, tabs. The page probe reports DOM mutations, typing, clicks and in-page route changes, so the context changes without a URL change.
 - AI to browser: navigate, open/activate/close tabs, click, type, scroll, read other tabs. Writes need approval unless auto-approve is on.
 - **F12** opens the focused page/canvas cell's DevTools in a separate window, including release builds and when the omnibox has focus. Use its Application panel for manual cookie/storage inspection and editing.
