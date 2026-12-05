@@ -11,6 +11,7 @@ pub enum Surface {
     Overlay,
     Sidebar,
     Settings(crate::tabs::TabId),
+    Files(crate::tabs::TabId),
     ApiCall(u64),
 }
 
@@ -21,6 +22,7 @@ impl Surface {
             Self::Overlay => "overlay",
             Self::Sidebar => "sidebar",
             Self::Settings(_) => "settings",
+            Self::Files(_) => "files",
             Self::ApiCall(_) => "api",
         }
     }

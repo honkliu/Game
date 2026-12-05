@@ -151,6 +151,7 @@ impl AppState {
     fn resolve_typed(&self, text: &str) -> String {
         match omnibox::classify(text) {
             Intent::Url(u) => u,
+            Intent::LocalPath(path) => crate::files::page_url(Some(&path)),
             Intent::Search(q) => omnibox::search_url(&self.settings.search_template, &q),
             _ => {
                 let t = text.trim();

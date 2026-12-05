@@ -776,8 +776,6 @@ html[data-tabs="horizontal"] .rail-new {
   width: 28px; height: 28px; padding: 0; justify-content: center; border: 0; border-radius: 50%; flex: none;
 }
 html[data-tabs="horizontal"] .rail-new-label { display: none; }
-html[data-tabs="horizontal"] #new-canvas { width: auto; padding: 0 10px 0 8px; gap: 6px; border-radius: 14px; }
-html[data-tabs="horizontal"] #new-canvas .rail-new-label { display: inline; font-size: 12px; }
 
 /* ── frameless window: the tab strip is the title bar (Chrome) ───────── */
 .win-drag { flex: 1 0 48px; align-self: stretch; min-width: 48px; display: flex; align-items: center; justify-content: center; cursor: grab; -webkit-app-region: drag; }

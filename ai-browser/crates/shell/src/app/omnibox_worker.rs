@@ -47,8 +47,8 @@ pub(super) fn start(path: PathBuf, proxy: EventLoopProxy<AppMessage>) -> Sender<
                 latest.push(next);
             }
             for mut query in latest {
-                let mode = crate::omnibox::classify(&query.text).mode();
-                if matches!(mode, Mode::Search | Mode::Url) {
+                let intent = crate::omnibox::classify(&query.text);
+                if matches!(intent.mode(), Mode::Search | Mode::Url) && !matches!(intent, crate::omnibox::Intent::LocalPath(_)) {
                     if let Some(store) = &store {
                         let prefix = store.autocomplete(&query.text, query.limit).unwrap_or_default();
                         let inline = prefix.iter().find_map(|entry| completion(&entry.url, &query.text));

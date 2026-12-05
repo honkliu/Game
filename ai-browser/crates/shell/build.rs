@@ -46,7 +46,7 @@ fn build_pane(src: &Path, out: &Path) {
     if std::env::var_os("AI_BROWSER_SKIP_UI_BUILD").is_some() || !src.join("package.json").is_file() {
         return;
     }
-    let built = ["sidebar.html", "sidebar.js", "mcp.js", "style.css"].iter()
+    let built = ["sidebar.html", "sidebar.js", "mcp.js", "file-markdown.js", "style.css"].iter()
         .map(|name| std::fs::metadata(out.join(name)).and_then(|meta| meta.modified()))
         .collect::<Result<Vec<_>, _>>().ok().and_then(|times| times.into_iter().min());
     if let Some(built) = built {

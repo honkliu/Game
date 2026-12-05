@@ -17,7 +17,7 @@ pub(super) enum ReplyTarget {
 pub(super) struct PendingCall {
     pub target: ReplyTarget,
     pub caller: ApiCaller,
-    pub started: Instant,
+    pub deadline: Option<Instant>,
     pub deferred: bool,
     pub action: Option<(ActionRequest, ActionLevel, DocumentKey)>,
 }
@@ -68,6 +68,7 @@ impl AppState {
             Surface::Overlay => "/overlay.html",
             Surface::Sidebar => "/sidebar/sidebar.html",
             Surface::Settings(_) => "/pages/settings.html",
+            Surface::Files(_) => "/pages/files.html",
             Surface::ApiCall(_) => return String::new(),
         };
         let Ok(encoded) = serde_json::to_string(&connection) else {
@@ -101,7 +102,9 @@ impl AppState {
             PendingCall {
                 target,
                 caller,
-                started: Instant::now(),
+                deadline: Some(Instant::now() + Duration::from_secs(
+                    if caller.surface.is_some() { 150 } else { 60 },
+                )),
                 deferred: false,
                 action: None,
             },
@@ -153,6 +156,12 @@ impl AppState {
     }
 
     pub(super) fn wv_api_external(&mut self, request: ApiRequest) {
+        if let Some(Surface::Files(tab)) = request.caller.surface {
+            if !self.files_surface_live(tab) || request.name != "shell_files" {
+                let _ = request.reply.send(Err("command not available in Files".into()));
+                return;
+            }
+        }
         if request.name == "resources/read" {
             let result = request.args["uri"]
                 .as_str()
@@ -201,10 +210,7 @@ impl AppState {
             .api
             .pending
             .iter()
-            .filter(|(_, p)| {
-                p.started.elapsed()
-                    > Duration::from_secs(if p.caller.surface.is_some() { 150 } else { 60 })
-            })
+            .filter(|(_, p)| p.deadline.is_some_and(|deadline| Instant::now() > deadline))
             .map(|(id, _)| *id)
             .collect();
         for id in expired {

@@ -25,6 +25,7 @@ impl AppState {
                 .or(self.active)
         };
         match (req.cmd.as_str(), operation) {
+            ("shell_files", _) => self.wv_files_call(operation, p),
             ("shell_ui", "ready") => self.wv_ui_ready(),
             ("shell_ai", "ask") => self.wv_ai_ask(p),
             ("shell_ai", "stop") => self.wv_ai_stop(p),
@@ -123,12 +124,13 @@ impl AppState {
                     json!({ "tab_id": tab.0, "url": url, "dispatched": true, "confirmed": false }),
                 ))
             }
-            ("shell_page_read", "") | ("shell_page_click", "") | ("shell_page_fill", "") => {
+            ("shell_page_read", "") | ("shell_page_click", "") | ("shell_page_fill", "") | ("shell_page_selection", _) => {
                 let id = self.api.current;
                 self.wv_api_defer(id);
                 match req.cmd.as_str() {
                     "shell_page_read" => self.wv_page_read(id, p),
                     "shell_page_click" => self.wv_page_click(id, p),
+                    "shell_page_selection" => self.wv_page_selection(id, p),
                     _ => self.wv_page_fill(id, p),
                 }
                 Ok(None)

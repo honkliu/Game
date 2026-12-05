@@ -55,6 +55,7 @@ mod ai_glue;
 mod canvas;
 mod lifecycle;
 mod find;
+mod files;
 mod omnibox_worker;
 mod settings_page;
 mod providers;
@@ -107,11 +108,13 @@ impl Drop for LiveTab {
 }
 
 impl LiveTab {
-    fn read_content(&self, script: &str, reply: impl Fn(String) + Send + 'static) -> Result<(), String> {
+    fn read_content(&self, script: &str, range: (u64, u64), reply: impl Fn(String) + Send + 'static) -> Result<(), String> {
         #[cfg(windows)]
         if let Some(pdf) = &self.native_pdf {
-            return pdf.read(reply);
+            return pdf.read_range(range.0, range.1, reply);
         }
+        #[cfg(not(windows))]
+        let _ = range;
         self.webview.evaluate_script_with_callback(script, reply).map_err(|error| error.to_string())
     }
 
@@ -137,6 +140,8 @@ pub struct AppState {
     store: Store,
     settings: Settings,
     settings_page: settings_page::State,
+    files: std::sync::Arc<crate::files::FileService>,
+    file_jobs: usize,
     tabs: TabSet,
     groups: Vec<Group>,
     active: Option<TabId>,
@@ -285,6 +290,7 @@ pub enum AppMessage {
     PageRead(TabId, Option<ai_platform_contract::identity::DocumentKey>, u64, Option<String>),
     FindDone(TabId, u64, String),
     OmniboxReady(Surface, Option<u64>, Value),
+    FilesReady(u64, String, Value, Result<Value, String>),
 }
 
 type Shared = Rc<RefCell<AppState>>;
@@ -545,6 +551,8 @@ impl AppState {
                 self.store.history_count().unwrap_or(-1),
                 webview2_version(),
             )
+        } else if let Some(path) = crate::files::page_path(url) {
+            files::asset_url(path.as_deref())
         } else {
             host::expand_internal(url, &host::newtab_url(&self.store))
         };
@@ -877,6 +885,9 @@ impl AppState {
     /// Start a navigation in a tab. `typed` marks an omnibox-initiated visit so
     /// history ranking can favour it.
     fn wv_page_navigate(&mut self, tab: TabId, url: &str, typed: bool) {
+        let files_transition = self.tabs.get(tab).is_some_and(|t| {
+            crate::files::page_path(&t.url).is_some() != crate::files::page_path(url).is_some()
+        });
         let resolved = self.resolve_url(url);
         let Some(t) = self.tabs.get_mut(tab) else { return };
         if t.canvas.is_some() {
@@ -885,6 +896,13 @@ impl AppState {
         }
         t.url = url.to_string();
         t.loading = true;
+        if files_transition {
+            self.live.remove(&tab);
+            self.wv_webview_create(tab);
+            self.apply_layout();
+            self.emit_tabs();
+            return;
+        }
         let Some(live) = self.live.get(&tab) else { return };
         if let Err(e) = live.webview.load_url(&resolved) {
             self.note(format!("load_url({resolved}): {e}"));
@@ -1094,6 +1112,7 @@ impl AppState {
         let cmd = match verb {
             "new-tab" => Some(("shell_tab", "open")),
             "new-canvas" => Some(("shell_canvas", "open")),
+            "files" => Some(("shell_files", "open")),
             "canvas-zoom" => Some(("shell_canvas", "zoom")),
             "close-tab" => Some(("shell_tab", "close")),
             "reopen-tab" => Some(("shell_tab", "reopen")),
@@ -1561,6 +1580,10 @@ impl AppState {
                     "title": format!("Search for “{trimmed}”"),
                 }));
             }
+            Intent::LocalPath(path) => rows.push(json!({
+                "kind": "url", "url": crate::files::page_url(Some(path)),
+                "title": format!("Open {path}"), "hint": "Local file or folder",
+            })),
             Intent::Search(q) => {
                 if !q.is_empty() {
                     rows.push(json!({
@@ -1621,10 +1644,13 @@ impl AppState {
             .with_url(&initial)
             // Page reports are untrusted and cannot reach the command dispatcher.
             // Only the bundled Settings document may send settings changes.
+            .with_initialization_script(include_str!("../ui/selection-edit.js"))
             .with_initialization_script(include_str!("../ui/probe.js"))
             .with_initialization_script(include_str!("../ui/pdf-drop.js"))
             .with_initialization_script(if tab.url == "native://settings" {
                 self.wv_ui_bootstrap(Surface::Settings(id))
+            } else if crate::files::page_path(&tab.url).is_some() {
+                self.wv_ui_bootstrap(Surface::Files(id))
             } else {
                 String::new()
             })
@@ -1811,6 +1837,7 @@ fn commands_catalog() -> &'static [CommandSpec] {
     &[
         CommandSpec { verb: "new-tab", args: "", label: "open a new tab" },
         CommandSpec { verb: "new-canvas", args: "", label: "open a canvas: a grid of up to 6 pages" },
+        CommandSpec { verb: "files", args: "", label: "browse local folders and files" },
         CommandSpec { verb: "canvas-zoom", args: "", label: "zoom the focused canvas page, or back to the grid" },
         CommandSpec { verb: "close-tab", args: "", label: "close the current tab" },
         CommandSpec { verb: "reopen-tab", args: "", label: "reopen the last closed tab" },
@@ -1894,6 +1921,8 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
         ))),
         settings,
         settings_page: settings_page::State::default(),
+        files: Default::default(),
+        file_jobs: 0,
         tabs: TabSet::new(),
         groups: Vec::new(),
         active: None,
@@ -2338,6 +2367,9 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
             Event::UserEvent(AppMessage::OmniboxReady(source, id, result)) => {
                 shared.borrow_mut().reply(source, Reply::ok(id, result));
             }
+            Event::UserEvent(AppMessage::FilesReady(id, operation, args, result)) => {
+                shared.borrow_mut().wv_files_done(id, &operation, &args, result);
+            }
             Event::UserEvent(AppMessage::MouseDown(x, y)) => {
                 shared.borrow_mut().canvas_mouse_down(x, y);
             }
@@ -2506,6 +2538,17 @@ impl AppState {
     }
 
     fn on_title(&mut self, id: TabId, title: String) {
+        // Files changes folders using same-document history, without a navigation callback.
+        if self.tabs.get(id).is_some_and(|tab| crate::files::page_path(&tab.url).is_some()) {
+            if let Some(path) = self.live.get(&id).and_then(|live| live.webview.url().ok())
+                .and_then(|url| crate::files::page_path(&url))
+            {
+                if let Some(tab) = self.tabs.get_mut(id) {
+                    tab.url = crate::files::page_url(path.as_deref());
+                }
+                self.refresh_history_state(id);
+            }
+        }
         let url = match self.tabs.get_mut(id) {
             Some(t) => {
                 if t.title == title {
@@ -2624,6 +2667,10 @@ fn shut_down(shared: &Shared) {
             }
         }
     }
+    s.overlay.take();
+    s.sidebar.take();
+    s.live.clear();
+    s.shell.take();
     s.note("shut down");
 }
 
@@ -2721,6 +2768,8 @@ impl AppState {
             tabs::NEWTAB_URL.to_string()
         } else if host::is_internal_page(url, "settings.html") {
             "native://settings".to_string()
+        } else if let Some(path) = crate::files::page_path(url) {
+            crate::files::page_url(path.as_deref())
         } else {
             url.to_string()
         };

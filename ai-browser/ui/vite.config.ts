@@ -20,6 +20,7 @@ export default defineConfig({
       input: {
         sidebar: fileURLToPath(new URL('./sidebar.html', import.meta.url)),
         mcp: fileURLToPath(new URL('./src/mcp.ts', import.meta.url)),
+        'file-markdown': fileURLToPath(new URL('./src/file-markdown.ts', import.meta.url)),
       },
       output: {
         entryFileNames: '[name].js',

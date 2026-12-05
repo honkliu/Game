@@ -96,9 +96,13 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         <span class="rail-new-label">New tab</span>
       </button>
-      <button id="new-canvas" class="rail-new" title="New canvas: a grid of up to 6 pages">
+      <button id="new-canvas" class="rail-new" title="New canvas: a grid of up to 6 pages" aria-label="New canvas">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12v10H2zM6 3v10M10 3v10M2 8h12" stroke="currentColor" stroke-width="1.3" fill="none"/></svg>
         <span class="rail-new-label">New canvas</span>
+      </button>
+      <button id="new-files" class="rail-new" title="Browse local files" aria-label="Browse local files">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h5l2 2h5v7H2zM2 4V3h5l2 2h5v1" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linejoin="round"/></svg>
+        <span class="rail-new-label">Files</span>
       </button>
       <div class="rail-pinned-grid" id="rail-pinned-grid" hidden></div>
       <div class="win-drag" id="win-drag" title="Drag to move window; double-click to maximize" aria-label="Drag to move window"></div>

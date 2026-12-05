@@ -16,7 +16,10 @@ use windows::Win32::System::ProcessStatus::{
 use windows::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
 };
-use windows::Win32::UI::Shell::{ILCreateFromPathW, SHOpenFolderAndSelectItems, ShellExecuteW};
+use windows::Win32::UI::Shell::{
+    ILClone, ILCreateFromPathW, ILFindLastID, ILRemoveLastID, SHOpenFolderAndSelectItems, ShellExecuteExW, ShellExecuteW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, SW_SHOWNORMAL,
 };
@@ -27,6 +30,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub fn process_uptime_ms() -> u64 {
     // SAFETY: GetTickCount64 is total and has no preconditions.
     unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
+}
+
+pub fn replace_file(target: &std::path::Path, source: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS};
+    let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
+    let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: both paths are live, NUL-terminated buffers; optional backup and reserved pointers are null.
+    // ReplaceFileW retains the original file's ACL instead of inheriting the temporary file's permissions.
+    unsafe { ReplaceFileW(PCWSTR(target.as_ptr()), PCWSTR(source.as_ptr()), None,
+        REPLACE_FILE_FLAGS(0), None, None).map_err(|e| e.to_string()) }
 }
 
 /// ms since process start. Wraps `process_uptime_ms` minus the anchor.
@@ -550,6 +564,177 @@ pub fn shell_open(path: &str) -> bool {
     }
 }
 
+/// Display the native Windows Properties dialog for an existing file or folder.
+pub fn shell_properties(path: &str, owner: isize) -> Result<(), String> {
+    let path_w = wide(path);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI,
+        hwnd: HWND(owner as *mut core::ffi::c_void),
+        lpVerb: w!("properties"),
+        lpFile: PCWSTR(path_w.as_ptr()),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: called on the browser UI thread with its live owner HWND (or null).
+    // The UTF-16 strings and info remain valid for the call; the verb is fixed.
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|error| format!("Could not open Properties: {error}"))
+}
+
+pub fn shell_copy_to_clipboard(path: &str) -> Result<(), String> {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::{OleFlushClipboard, OleSetClipboard};
+    use windows::Win32::UI::Shell::{BHID_DataObject, IShellItem, SHCreateItemFromParsingName};
+    let path = wide(path);
+    // SAFETY: the UI thread has OLE initialized. The path is NUL-terminated,
+    // all shell interfaces stay on it, and the clipboard is rendered before return.
+    unsafe {
+        let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None)
+            .map_err(|error| error.to_string())?;
+        let data: IDataObject = item
+            .BindToHandler(None, &BHID_DataObject)
+            .map_err(|error| error.to_string())?;
+        OleSetClipboard(&data)
+            .and_then(|()| OleFlushClipboard())
+            .map_err(|error| error.to_string())
+    }
+}
+
+pub fn shell_clipboard_files() -> Result<Vec<String>, String> {
+    use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+    use windows::Win32::System::Ole::{OleGetClipboard, ReleaseStgMedium};
+    use windows::Win32::UI::Shell::{
+        DragQueryFileW, IShellItemArray, SHCreateShellItemArrayFromDataObject, HDROP,
+        SIGDN_FILESYSPATH,
+    };
+    // SAFETY: called on the OLE-initialized UI thread. Shell-owned path strings
+    // are copied into Rust strings and freed with the COM allocator.
+    unsafe {
+        let data = OleGetClipboard().map_err(|error| error.to_string())?;
+        // CF_HDROP also covers producers that do not publish Shell IDList Array.
+        let format = FORMATETC {
+            cfFormat: 15,
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+            ..Default::default()
+        };
+        if let Ok(mut medium) = data.GetData(&format) {
+            let read_drop = || -> Result<Vec<String>, String> {
+                if medium.tymed != TYMED_HGLOBAL.0 as u32 {
+                    return Err("Invalid file clipboard format".into());
+                }
+                let drop = HDROP(medium.u.hGlobal.0);
+                let mut paths = Vec::new();
+                for index in 0..DragQueryFileW(drop, u32::MAX, None) {
+                    let length = DragQueryFileW(drop, index, None);
+                    if length == 0 || length > 32767 {
+                        return Err("The clipboard contains an invalid file path".into());
+                    }
+                    let mut path = vec![0; length as usize + 1];
+                    let read = DragQueryFileW(drop, index, Some(&mut path));
+                    paths.push(
+                        String::from_utf16(&path[..read as usize])
+                            .map_err(|error| error.to_string())?,
+                    );
+                }
+                Ok(paths)
+            };
+            let result = read_drop();
+            ReleaseStgMedium(&mut medium);
+            return result;
+        }
+        let Ok::<IShellItemArray, _>(items) = SHCreateShellItemArrayFromDataObject(&data) else {
+            return Ok(Vec::new());
+        };
+        let read = || -> windows::core::Result<Vec<String>> {
+            let mut paths = Vec::new();
+            for index in 0..items.GetCount()? {
+                let path = items.GetItemAt(index)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                let text = path.to_string();
+                CoTaskMemFree(Some(path.0.cast()));
+                paths.push(text?);
+            }
+            Ok(paths)
+        };
+        read().map_err(|error| error.to_string())
+    }
+}
+
+pub fn shell_copy_files(
+    sources: &[String],
+    destination: &str,
+    owner: isize,
+) -> Result<bool, String> {
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName, FOFX_ADDUNDORECORD,
+        FOFX_PRESERVEFILEEXTENSIONS, FOF_ALLOWUNDO, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION,
+    };
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: balanced with this worker's successful CoInitializeEx call;
+            // all shell interfaces have been dropped before the apartment guard.
+            unsafe { CoUninitialize() };
+        }
+    }
+    // SAFETY: this is a fresh file worker thread. All COM interfaces and UTF-16
+    // buffers stay on it; the owner is a live browser HWND or null.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+            .ok()
+            .map_err(|error| error.to_string())?;
+        let _apartment = Apartment;
+        let copy = || -> windows::core::Result<bool> {
+            let target_w = wide(destination);
+            let target: IShellItem = SHCreateItemFromParsingName(PCWSTR(target_w.as_ptr()), None)?;
+            // Copying into the source folder makes a duplicate; other collisions
+            // retain the shell's normal Replace/Skip confirmation dialog.
+            for duplicate in [false, true] {
+                let paths: Vec<_> = sources
+                    .iter()
+                    .filter(|source| {
+                        (std::path::Path::new(source).parent()
+                            == Some(std::path::Path::new(destination)))
+                            == duplicate
+                    })
+                    .collect();
+                if paths.is_empty() {
+                    continue;
+                }
+                let operation: IFileOperation =
+                    CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
+                let mut flags = FOF_ALLOWUNDO
+                    | FOF_NOCONFIRMMKDIR
+                    | FOFX_ADDUNDORECORD
+                    | FOFX_PRESERVEFILEEXTENSIONS;
+                if duplicate {
+                    flags |= FOF_RENAMEONCOLLISION;
+                }
+                operation.SetOperationFlags(flags)?;
+                operation.SetOwnerWindow(HWND(owner as *mut core::ffi::c_void))?;
+                for source in paths {
+                    let source_w = wide(source);
+                    let item: IShellItem =
+                        SHCreateItemFromParsingName(PCWSTR(source_w.as_ptr()), None)?;
+                    operation.CopyItem(&item, &target, PCWSTR::null(), None)?;
+                }
+                let result = operation.PerformOperations();
+                if operation.GetAnyOperationsAborted()?.as_bool() {
+                    return Ok(true);
+                }
+                result?;
+            }
+            Ok(false)
+        };
+        copy().map_err(|error| format!("Could not copy files: {error}"))
+    }
+}
+
 /// Reveal a file in Explorer with it selected. Falls back to opening the
 /// containing directory when the shell rejects the selection request.
 pub fn shell_reveal(path: &str) -> bool {
@@ -560,7 +745,13 @@ pub fn shell_reveal(path: &str) -> bool {
     unsafe {
         let pidl = ILCreateFromPathW(PCWSTR(path_w.as_ptr()));
         if !pidl.is_null() {
-            let ok = SHOpenFolderAndSelectItems(pidl, None, 0).is_ok();
+            let parent = ILClone(pidl);
+            let ok = if !parent.is_null() {
+                let ok = ILRemoveLastID(Some(parent)).as_bool()
+                    && SHOpenFolderAndSelectItems(parent, Some(&[ILFindLastID(pidl) as *const _]), 0).is_ok();
+                CoTaskMemFree(Some(parent.cast()));
+                ok
+            } else { false };
             CoTaskMemFree(Some(pidl as *const core::ffi::c_void));
             if ok {
                 return true;

@@ -81,6 +81,7 @@ async function fixture(token = 'fixture-token') {
       for (const stream of streams) stream.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/river/connection_changed', params: connection })}\n\n`);
     },
     get sessions() { return sessions; },
+    get streams() { return streams.size; },
     set tool(next: typeof tool) { tool = next; },
     failInitialization() { rejectInitialization = true; },
     pauseReplay() {
@@ -103,6 +104,18 @@ async function fixture(token = 'fixture-token') {
 }
 
 describe('shared UI MCP client', () => {
+  it('supports many request-only Files sessions without permanent event connections', async () => {
+    const server = await fixture();
+    const clients = Array.from({ length: 10 }, () => createMcpClient(server.connection, { events: false }));
+    try {
+      await Promise.all(clients.map(client => client.ready));
+      await Promise.all(clients.map(client => expect(client.invoke('shell_files', { operation: 'roots' })).resolves.toEqual({ operation: 'roots' })));
+      expect(server.sessions).toBe(10);
+      expect(server.streams).toBe(0);
+      expect(server.calls.some(call => call.method === 'resources/subscribe' || call.method === 'resources/read')).toBe(false);
+    } finally { clients.forEach(client => client.close()); await server.close(); }
+  });
+
   it('migrates a native UI connection without replaying a write already in flight', async () => {
     const first = await fixture();
     const second = await fixture('replacement-token');
@@ -298,6 +311,17 @@ describe('shared UI MCP client', () => {
       await client.ready;
       server.gap();
       await vi.waitFor(() => expect(resync).toHaveBeenCalledTimes(1));
+    } finally { client.close(); await server.close(); }
+  });
+
+  it('waits for native file copy completion beyond the ordinary request timeout', async () => {
+    const server = await fixture();
+    const client = createMcpClient(server.connection, { events: false, timeoutMs: 30 });
+    try {
+      await client.ready;
+      server.tool = async () => new Promise(resolve => setTimeout(() => resolve({ aborted: false }), 100));
+      await expect(client.invoke('shell_files', { operation: 'paste', path: 'C:\\Destination' })).resolves.toEqual({ aborted: false });
+      expect(server.calls.filter(call => call.method === 'tools/call')).toHaveLength(1);
     } finally { client.close(); await server.close(); }
   });
 

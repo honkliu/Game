@@ -67,8 +67,13 @@ fn def(name: &str, description: &str, properties: Value, required: &[&str], kind
 
 #[derive(Default)]
 pub struct Stash {
-    items: Vec<(String, String)>,
+    items: Vec<(String, StoredResult)>,
     counter: u32,
+}
+
+struct StoredResult {
+    raw: String,
+    text: String,
 }
 
 impl Stash {
@@ -76,36 +81,38 @@ impl Stash {
         self.items.is_empty()
     }
 
-    fn put(&mut self, text: String) -> String {
+    fn put(&mut self, raw: String, text: String) -> String {
         self.counter += 1;
         let id = format!("r{}", self.counter);
-        self.items.push((id.clone(), text));
+        self.items.push((id.clone(), StoredResult { raw, text }));
         if self.items.len() > MAX_STASHED {
             self.items.remove(0);
         }
         id
     }
 
-    fn get(&self, id: &str) -> Option<&str> {
-        self.items.iter().find(|(i, _)| i == id).map(|(_, t)| t.as_str())
+    fn get(&self, id: &str) -> Option<&StoredResult> {
+        self.items.iter().find(|(i, _)| i == id).map(|(_, result)| result)
     }
 }
 
 /// Turns a tool's value into the text the model sees, stashing it when it is large.
-pub fn envelope(stash: &Mutex<Stash>, value: Value) -> String {
-    let text = match value {
-        Value::String(s) => s,
+pub fn envelope(stash: &Mutex<Stash>, value: Value, stash_large: bool) -> String {
+    let text = match &value {
+        Value::String(s) => s.clone(),
         other => other.to_string(),
     };
-    if text.len() <= STASH_OVER {
+    if !stash_large || text.len() <= STASH_OVER {
         return text;
     }
-    let total = text.chars().count();
+    let readable = value.as_str().or_else(|| value.get("text").and_then(Value::as_str))
+        .map(str::to_string).unwrap_or_else(|| serde_json::to_string_pretty(&value).unwrap_or_else(|_| text.clone()));
+    let total = readable.chars().count();
     let preview: String = text.chars().take(PREVIEW).collect();
-    let id = lock(stash).put(text);
+    let id = lock(stash).put(text, readable);
     json!({
         "stashed": true, "result_id": id, "total_chars": total, "preview": preview,
-        "hint": "The full result is stored. Use read_result to page through it or grep_result to search it."
+        "hint": "The full result is stored. read_result pages through readable text using Unicode character offsets; grep_result searches that text. Use read_result with format: json for the original structured result."
     })
     .to_string()
 }
@@ -127,12 +134,12 @@ pub fn builtins() -> Vec<ToolDef> {
         json!({"skill_id":{"type":"string"}}), &["skill_id"], l.clone(), false,
     ));
     tools.push(def(
-        "read_result", "Read part of a stored large tool result.",
-        json!({"result_id":{"type":"string"},"offset":{"type":"integer"},"length":{"type":"integer","maximum":65536}}),
+        "read_result", "Read part of a stored result's text (not JSON-escaped), using Unicode character offsets. format: json returns the original structured result instead.",
+        json!({"result_id":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":65536},"format":{"type":"string","enum":["text","json"]}}),
         &["result_id"], l.clone(), false,
     ));
     tools.push(def(
-        "grep_result", "Search a stored tool result for text (case-insensitive; | separates alternatives). Returns up to 50 matching lines.",
+        "grep_result", "Search stored readable text (case-insensitive; | separates alternatives). Returns up to 50 matching line excerpts with Unicode character offsets usable by read_result.",
         json!({"result_id":{"type":"string"},"pattern":{"type":"string"}}),
         &["result_id","pattern"], l, false,
     ));
@@ -147,6 +154,51 @@ pub fn registry(env: &Env, _stash: &Mutex<Stash>) -> Vec<ToolDef> {
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| format!("`{key}` is required"))
+}
+
+fn read_result(stash: &Mutex<Stash>, args: &Value) -> Result<Value, String> {
+    let id = str_arg(args, "result_id")?;
+    let stash = lock(stash);
+    let result = stash.get(id).ok_or("no such result_id")?;
+    let text = match args["format"].as_str().unwrap_or("text") {
+        "text" => &result.text,
+        "json" => &result.raw,
+        _ => return Err("format must be text or json".into()),
+    };
+    let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let length = (args.get("length").and_then(Value::as_u64).unwrap_or(16_000) as usize).clamp(1, READ_CAP);
+    let slice: String = text.chars().skip(offset).take(length).collect();
+    let total = text.chars().count();
+    let returned = slice.chars().count();
+    let next = offset.saturating_add(returned);
+    Ok(json!({ "offset": offset, "returned": returned, "total_chars": total, "next_offset": (next < total).then_some(next), "text": slice }))
+}
+
+fn grep_result(stash: &Mutex<Stash>, args: &Value) -> Result<Value, String> {
+    let id = str_arg(args, "result_id")?;
+    let pattern = str_arg(args, "pattern")?.to_lowercase();
+    let alternatives: Vec<&str> = pattern.split('|').map(str::trim).filter(|p| !p.is_empty()).collect();
+    let stash = lock(stash);
+    let text = &stash.get(id).ok_or("no such result_id")?.text;
+    let mut offset = 0;
+    let lines: Vec<String> = text.split_inclusive('\n').enumerate().filter_map(|(index, raw)| {
+        let line_offset = offset;
+        offset += raw.chars().count();
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let folded = line.to_lowercase();
+        let matched = alternatives.iter().filter_map(|term| folded.find(term)).min()?;
+        let mut folded_end = 0;
+        let position = line.chars().position(|character| {
+            folded_end += character.to_lowercase().map(char::len_utf8).sum::<usize>();
+            folded_end > matched
+        })?;
+        let start = position.saturating_sub(100);
+        let excerpt: String = line.chars().skip(start).take(400).collect();
+        let trailing = start + excerpt.chars().count() < line.chars().count();
+        Some(format!("{} (offset {}): {}{}{}", index + 1, line_offset + position,
+            if start > 0 { "..." } else { "" }, excerpt, if trailing { "..." } else { "" }))
+    }).take(GREP_LINES).collect();
+    Ok(Value::String(if lines.is_empty() { "No matches.".into() } else { lines.join("\n") }))
 }
 
 pub fn run_local(env: &Env, name: &str, args: &Value, stash: &Mutex<Stash>, loaded: &Mutex<Vec<String>>) -> Result<Value, String> {
@@ -173,33 +225,8 @@ pub fn run_local(env: &Env, name: &str, args: &Value, stash: &Mutex<Stash>, load
             loaded.push(skill.id.clone());
             Ok(Value::String(format!("# Skill: {}\n{}", skill.name, skill.instructions)))
         }
-        "read_result" => {
-            let id = str_arg(args, "result_id")?;
-            let stash = lock(stash);
-            let text = stash.get(id).ok_or("no such result_id")?;
-            let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-            let length = (args.get("length").and_then(Value::as_u64).unwrap_or(16_000) as usize).min(READ_CAP);
-            let slice: String = text.chars().skip(offset).take(length).collect();
-            Ok(json!({ "offset": offset, "returned": slice.chars().count(), "total_chars": text.chars().count(), "text": slice }))
-        }
-        "grep_result" => {
-            let id = str_arg(args, "result_id")?;
-            let pattern = str_arg(args, "pattern")?.to_lowercase();
-            let alternatives: Vec<&str> = pattern.split('|').map(str::trim).filter(|p| !p.is_empty()).collect();
-            let stash = lock(stash);
-            let text = stash.get(id).ok_or("no such result_id")?;
-            let lines: Vec<String> = text
-                .lines()
-                .enumerate()
-                .filter(|(_, l)| {
-                    let l = l.to_lowercase();
-                    alternatives.iter().any(|a| l.contains(a))
-                })
-                .take(GREP_LINES)
-                .map(|(n, l)| format!("{}: {}", n + 1, l.chars().take(400).collect::<String>()))
-                .collect();
-            Ok(Value::String(if lines.is_empty() { "No matches.".into() } else { lines.join("\n") }))
-        }
+        "read_result" => read_result(stash, args),
+        "grep_result" => grep_result(stash, args),
         other => Err(format!("no local tool `{other}`")),
     }
 }
@@ -212,12 +239,53 @@ mod tests {
     #[test]
     fn large_results_are_stashed_with_a_preview() {
         let stash = Mutex::new(Stash::default());
-        let small = envelope(&stash, json!("hello"));
+        let small = envelope(&stash, json!("hello"), true);
         assert_eq!(small, "hello");
-        let big = envelope(&stash, Value::String("x".repeat(20_000)));
+        let big = envelope(&stash, Value::String("x".repeat(20_000)), true);
         let v: Value = serde_json::from_str(&big).unwrap();
         assert_eq!(v["stashed"], true);
         assert_eq!(v["total_chars"], 20_000);
         assert!(lock(&stash).get("r1").is_some());
+    }
+
+    #[test]
+    fn structured_text_is_searchable_by_line_and_pages_without_escaping() {
+        let stash = Mutex::new(Stash::default());
+        let text = format!("{}\n松弛变量 ξᵢ ≥ 0\n最后一行😀", "开头\n".repeat(2_000));
+        let value = json!({"kind":"text","text":text,"next_offset":null});
+        envelope(&stash, value.clone(), true);
+        let found = grep_result(&stash, &json!({"result_id":"r1","pattern":"松弛变量"})).unwrap();
+        assert_eq!(found, "2002 (offset 6001): 松弛变量 ξᵢ ≥ 0");
+        let tail = read_result(&stash, &json!({"result_id":"r1","offset":text.chars().count()-6,"length":6})).unwrap();
+        assert_eq!(tail["text"], "\n最后一行😀");
+        assert_eq!(tail["next_offset"], Value::Null);
+        let raw = read_result(&stash, &json!({"result_id":"r1","format":"json","length":65536})).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(raw["text"].as_str().unwrap()).unwrap(), value);
+    }
+
+    #[test]
+    fn large_result_pages_are_not_stashed_again() {
+        let stash = Mutex::new(Stash::default());
+        envelope(&stash, json!({"text":"内容".repeat(10_000)}), true);
+        let page = read_result(&stash, &json!({"result_id":"r1","length":7_000})).unwrap();
+        let output: Value = serde_json::from_str(&envelope(&stash, page, false)).unwrap();
+        assert_eq!(output["returned"], 7_000);
+        assert_eq!(output["next_offset"], 7_000);
+        assert_eq!(output["text"].as_str().unwrap().chars().count(), 7_000);
+        assert_eq!(lock(&stash).items.len(), 1);
+    }
+
+    #[test]
+    fn search_excerpts_include_late_matches_and_exact_unicode_offsets() {
+        let stash = Mutex::new(Stash::default());
+        let text = format!("{}\r\nİ{}TARGET{}", "前".repeat(5_000), "x".repeat(500), "z".repeat(500));
+        envelope(&stash, json!({"text":text}), true);
+        let found = grep_result(&stash, &json!({"result_id":"r1","pattern":"target"})).unwrap();
+        let found = found.as_str().unwrap();
+        assert!(found.starts_with("2 (offset 5503): ..."));
+        assert!(found.contains("TARGET"));
+        assert!(found.ends_with("..."));
+        let page = read_result(&stash, &json!({"result_id":"r1","offset":5503,"length":6})).unwrap();
+        assert_eq!(page["text"], "TARGET");
     }
 }

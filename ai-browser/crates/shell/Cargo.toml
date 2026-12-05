@@ -84,6 +84,8 @@ percent-encoding = "2"
 url = "2"
 httparse = "1"
 getrandom = "0.3"
+sha2 = "0.10"
+tempfile = "3"
 socket2 = "0.6"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 # The PDF viewer fetches documents for pages (same TLS stack as the AI utility).
@@ -111,6 +113,7 @@ windows = { version = "=0.62.2", features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
     "Win32_System_Variant",
     "Win32_System_Threading",
@@ -140,6 +143,3 @@ windows = { version = "=0.62.2", features = [
 
 [build-dependencies]
 embed-resource = "3.0.11"
-
-[dev-dependencies]
-tempfile = "3"

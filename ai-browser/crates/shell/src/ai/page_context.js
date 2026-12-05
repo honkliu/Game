@@ -1,4 +1,4 @@
-(() => {
+((offset = 0, limit = 60000) => {
   try {
     const clean = s => String(s || '').replace(/[ \t\u00a0]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
     const visible = e => {
@@ -26,9 +26,14 @@
       [...e.selectedOptions].map(o => clean(o.text)).join(', ') :
       /^(checkbox|radio)$/.test(e.type) ? (e.checked ? 'checked' : 'unchecked') : String(e.value || '');
     const allText = clean(document.body ? document.body.innerText : '');
-    const main = document.querySelector('article,main,[role=main]');
-    const mainText = main ? clean(main.innerText) : '';
-    const text = mainText.length >= allText.length * 0.3 ? mainText : allText;
+    const articles = [...document.querySelectorAll('article,[role=document]')].filter(visible);
+    const article = articles.length === 1 ? articles[0] : null;
+    const main = article || [...document.querySelectorAll('main,[role=main]')].find(visible);
+    const mainText = main ? clean(/^(TEXTAREA|INPUT)$/.test(main.tagName) ? value(main) : main.innerText) : '';
+    const text = article || mainText.length >= allText.length * 0.3 ? mainText : allText;
+    const characters = Array.from(text);
+    const end = Math.min(offset + limit, characters.length);
+    const busy = [...document.querySelectorAll('[aria-busy="true"]')].some(visible);
     const controls = [...document.querySelectorAll('input,textarea,select,button,[role=button]')]
       .filter(e => !['hidden', 'reset', 'image'].includes(e.type) && visible(e));
     const fields = controls.slice(0, 60).map(e => ({
@@ -44,13 +49,14 @@
     })).filter(a => a.text && /^https?:/.test(a.href));
     const meta = document.querySelector('meta[name=description],meta[property="og:description"]');
     return JSON.stringify({
-      title: document.title, url: location.href, ready: document.readyState,
-      text: text.slice(0, 60000), description: meta ? clean(meta.content).slice(0, 1000) : '',
+      title: document.title, url: location.href, ready: busy ? 'loading' : document.readyState,
+      text: characters.slice(offset, end).join(''), offset, next_offset: end < characters.length ? end : null,
+      description: meta ? clean(meta.content).slice(0, 1000) : '',
       headings: [...document.querySelectorAll('h1,h2,h3')].filter(visible).slice(0, 30)
         .map(h => clean(h.innerText).slice(0, 200)), forms, fields, links,
-      coverage: { textChars: text.length, textTruncated: text.length > 60000,
+      coverage: { scope: 'loaded_document', textChars: characters.length, textTruncated: offset > 0 || end < characters.length,
         omittedControls: Math.max(0, controls.length - 60), omittedLinks: Math.max(0, anchors.length - 80),
         unreadFrames: document.querySelectorAll('iframe,frame').length }
     });
   } catch (e) { return JSON.stringify({ error: String(e) }); }
-})()
+})

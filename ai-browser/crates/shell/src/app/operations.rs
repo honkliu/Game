@@ -1,4 +1,4 @@
-use super::ai_glue::is_readable_url;
+use super::ai_glue::{allows_page_actions, is_readable_url};
 use super::*;
 use crate::tabs::TabId;
 use ai_platform_contract::identity::DocumentKey;
@@ -18,6 +18,8 @@ pub(super) struct Evaluation {
     pub script: String,
     pub attempts: u8,
     pub is_read: bool,
+    pub selection: bool,
+    pub read_range: (u64, u64),
     pub chain: Option<Chain>,
 }
 
@@ -141,7 +143,7 @@ impl AppState {
     }
 
     /// Queue a page script for a tab; the utility's request `id` is answered when it returns.
-    fn wv_eval_queue(&mut self, id: u64, tab: TabId, script: String, is_read: bool) {
+    fn wv_eval_queue(&mut self, id: u64, tab: TabId, script: String, is_read: bool, read_range: (u64, u64), selection: bool) {
         let was_live = self.live.contains_key(&tab);
         self.wv_page_wake(tab);
         if !self.live.contains_key(&tab) {
@@ -175,6 +177,8 @@ impl AppState {
                 script,
                 attempts: 0,
                 is_read,
+                selection,
+                read_range,
                 chain: None,
             },
         );
@@ -203,8 +207,8 @@ impl AppState {
                 let callback = move |raw| {
                     let _ = proxy.send_event(AppMessage::ApiEvalDone(id, raw));
                 };
-                if eval.is_read {
-                    live.read_content(&eval.script, callback)
+                if eval.is_read && !eval.selection {
+                    live.read_content(&eval.script, eval.read_range, callback)
                 } else {
                     live.webview
                         .evaluate_script_with_callback(&eval.script, callback)
@@ -260,9 +264,10 @@ impl AppState {
             let empty = value
                 .get("text")
                 .and_then(Value::as_str)
-                .is_none_or(|t| t.trim().len() < 20);
+                .is_none_or(|t| t.trim().len() < 20)
+                && eval.read_range.0 == 0 && eval.read_range.1 >= 20;
             let loading = value.get("ready").and_then(Value::as_str) != Some("complete");
-            if (empty || loading) && eval.attempts < MAX_READ_ATTEMPTS {
+            if !eval.selection && (empty || loading) && eval.attempts < MAX_READ_ATTEMPTS {
                 eval.attempts += 1;
                 self.api.evals.insert(id, eval);
                 return self.wv_eval_schedule(id, RETRY_MS);
@@ -277,6 +282,7 @@ impl AppState {
                     "document_token".into(),
                     json!(eval.document.map(|key| key.document_token().0)),
                 );
+                map.insert("tab_id".into(), json!(eval.tab));
                 map.insert(
                     "workspace".into(),
                     json!(self.ai.identity.scope().map(|scope| scope.workspace_id.0)),
@@ -297,15 +303,39 @@ impl AppState {
         if !self
             .tabs
             .get(tab)
-            .is_some_and(|tab| is_readable_url(&tab.url))
+            .is_some_and(|tab| if read { is_readable_url(&tab.url) } else { allows_page_actions(&tab.url) })
         {
             return self.wv_reply_err(id, "the target is not a readable page");
         }
-        self.wv_eval_queue(id, tab, script, read);
+        let range = (args["offset"].as_u64().unwrap_or(0), args["limit"].as_u64().unwrap_or(60_000).clamp(1, 60_000));
+        self.wv_eval_queue(id, tab, script, read, range, false);
+    }
+
+    pub(super) fn wv_page_selection(&mut self, id: u64, args: &Value) {
+        let tab = match self.wv_page_target(args) {
+            Ok(tab) => tab,
+            Err(error) => return self.wv_reply_err(id, error),
+        };
+        if !self.tabs.get(tab).is_some_and(|tab| is_readable_url(&tab.url)) {
+            return self.wv_reply_err(id, "the target is not a readable page");
+        }
+        let read = args["operation"] == "get";
+        let expression = if read {
+            "window.__riverSelection.get()".to_string()
+        } else {
+            let (Some(token), Some(replacement)) = (args["selection_id"].as_str(), args["replacement"].as_str()) else {
+                return self.wv_reply_err(id, "selection_id and replacement are required");
+            };
+            format!("window.__riverSelection.replace({},{})", script_value(token), script_value(replacement))
+        };
+        let script = format!("(()=>{{try{{return JSON.stringify(window.__riverSelection ? {expression} : {{error:'This page has no selection editor.'}})}}catch(e){{return JSON.stringify({{error:String(e)}})}}}})()");
+        self.wv_eval_queue(id, tab, script, read, (0, 0), true);
     }
 
     pub(super) fn wv_page_read(&mut self, id: u64, args: &Value) {
-        self.wv_page_evaluate(id, args, READ_SCRIPT.to_string(), true);
+        let offset = args["offset"].as_u64().unwrap_or(0);
+        let limit = args["limit"].as_u64().unwrap_or(60_000).clamp(1, 60_000);
+        self.wv_page_evaluate(id, args, format!("{READ_SCRIPT}({offset},{limit})"), true);
     }
 
     pub(super) fn wv_page_click(&mut self, id: u64, args: &Value) {
@@ -724,6 +754,10 @@ impl AppState {
             .and_then(Value::as_str)
             .unwrap_or("current");
         if let Some(url) = row_url {
+            let url = match omnibox::classify(&url) {
+                Intent::LocalPath(path) => crate::files::page_url(Some(&path)),
+                _ => url,
+            };
             self.wv_page_open(url, disposition);
             return Ok(None);
         }
@@ -743,6 +777,7 @@ impl AppState {
                         }
             }
             Intent::Url(u) => self.wv_page_open(u, disposition),
+            Intent::LocalPath(path) => self.wv_page_open(crate::files::page_url(Some(&path)), disposition),
             Intent::Search(q) => {
                 let url = omnibox::search_url(&self.settings.search_template, &q);
                 self.wv_page_open(url, disposition);

@@ -1218,12 +1218,16 @@ async fn dispatch(
         .try_acquire()
         .map_err(|_| "Too many pending Shell calls".to_string())?;
     let (reply, receive) = oneshot::channel();
+    let native_copy = name == "shell_files" && args["operation"] == "paste";
     (state.dispatch)(ApiRequest {
         caller,
         name: name.into(),
         args,
         reply,
     })?;
+    if native_copy {
+        return receive.await.unwrap_or_else(|_| Err("Shell API unavailable".into()));
+    }
     let timeout = if caller.surface.is_some() {
         Duration::from_secs(150)
     } else {

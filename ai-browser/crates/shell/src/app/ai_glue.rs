@@ -71,6 +71,11 @@ fn open_request(raw: &str) -> Option<String> {
 }
 
 pub(super) fn is_readable_url(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "file"))
+        || crate::files::page_path(url).is_some()
+}
+
+pub(super) fn allows_page_actions(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://") || (url.starts_with("file:///") && crate::pdf::is_pdf_url(url))
 }
 
@@ -1407,5 +1412,23 @@ impl AppState {
     /// Browser shutdown: drop the link, which kills the utility with its job object.
     pub(super) fn ai_shutdown(&mut self) {
         self.ai.link = None;
+    }
+}
+
+#[cfg(test)]
+mod content_surface_tests {
+    use super::*;
+
+    #[test]
+    fn local_content_is_readable_without_enabling_internal_page_actions() {
+        let url = crate::files::page_url(Some(r"Q:\documents\document"));
+        assert!(is_readable_url(&url));
+        assert!(!allows_page_actions(&url));
+        assert!(!is_readable_url("native://settings"));
+        assert!(!is_readable_url("native://files.evil?path=C%3A%5C"));
+        assert!(is_readable_url("https://example.test/article"));
+        assert!(is_readable_url("file:///Q:/documents/any-content"));
+        assert!(is_readable_url("file://server/share/any-content"));
+        assert!(!allows_page_actions("file:///Q:/documents/any-content"));
     }
 }

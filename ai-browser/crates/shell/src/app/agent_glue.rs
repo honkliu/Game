@@ -28,7 +28,7 @@ const CONTENT_WAIT_MS: u64 = 4_000;
 /// (otherwise the whole body), its outline, its description and the current values of
 /// its form fields (typed text is not part of `innerText`). Passwords and card numbers
 /// are listed as present but their values are never read.
-const CONTENT_SCRIPT: &str = include_str!("../ai/page_context.js");
+const CONTENT_SCRIPT: &str = concat!(include_str!("../ai/page_context.js"), "()");
 
 impl AppState {
     // ---- browser → agent ------------------------------------------------
@@ -97,7 +97,7 @@ impl AppState {
         self.ai.agent_jobs.insert(job, crate::ai::session::AgentJob { tab: tab.map(|tab| tab.0), document, method, params, pending, run });
         let started = tab.and_then(|id| self.live.get(&id)).map(|live| {
             let proxy = self.proxy();
-            live.read_content(CONTENT_SCRIPT, move |raw| {
+            live.read_content(CONTENT_SCRIPT, (0, 60_000), move |raw| {
                 let _ = proxy.send_event(AppMessage::AgentJob(job, Some(raw)));
             })
         });
@@ -128,11 +128,12 @@ impl AppState {
             .and_then(|r| serde_json::from_str::<String>(&r).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
             .filter(|v: &Value| valid && v.get("error").is_none()
-                && job.params["page"]["url"].as_str().is_some_and(|url| v["url"] == url));
+                && job.params["page"]["url"].as_str().is_some_and(|url| v["url"] == url
+                    || crate::files::page_path(url).is_some_and(|path| crate::files::page_path(v["url"].as_str().unwrap_or("")) == Some(path))));
         if let (Some(content), Some(page)) = (content, job.params.get_mut("page").and_then(Value::as_object_mut)) {
             let text = content.get("text").and_then(Value::as_str).unwrap_or("");
             if !text.trim().is_empty() {
-                let total = text.chars().count();
+                let total = content["coverage"]["textChars"].as_u64().unwrap_or(text.chars().count() as u64);
                 page.insert("content".into(), json!(text.chars().take(CONTENT_MAX_CHARS).collect::<String>()));
                 page.insert("content_chars".into(), json!(total));
                 page.insert("description".into(), content.get("description").cloned().unwrap_or(Value::Null));
@@ -227,7 +228,7 @@ impl AppState {
         let document = self.ai.identity.current(tab.0);
         let proxy = self.proxy();
         let started = self.live.get(&tab).map(|live| {
-            live.read_content(CONTENT_SCRIPT, move |raw| {
+            live.read_content(CONTENT_SCRIPT, (0, 60_000), move |raw| {
                 let _ = proxy.send_event(AppMessage::PageRead(tab, document, sequence, Some(raw)));
             })
         });
@@ -270,7 +271,7 @@ impl AppState {
             if hash != snap.hash {
                 snap.hash = hash;
                 snap.rev += 1;
-                snap.chars = text.chars().count();
+                snap.chars = c["coverage"]["textChars"].as_u64().and_then(|count| usize::try_from(count).ok()).unwrap_or_else(|| text.chars().count());
                 snap.headings = c.get("headings").and_then(Value::as_array).map_or(0, Vec::len);
                 snap.fields = forms.len();
                 snap.filled = forms

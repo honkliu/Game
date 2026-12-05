@@ -359,13 +359,29 @@ import { bridge } from './sidebar/mcp.js';
   }
 
   // ── chrome (omnibox value, nav buttons, star) ────────────────────────
+  function displayAddress(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'native:' && url.hostname === 'files') return url.searchParams.get('path') || value;
+      if (url.protocol === 'file:') {
+        let path = decodeURIComponent(url.pathname);
+        if (url.hostname) return `\\\\${url.hostname}${path.replace(/\//g, '\\')}`;
+        if (/^\/[a-z]:\//i.test(path)) path = path.slice(1).replace(/\//g, '\\');
+        return path;
+      }
+    } catch {}
+    return value;
+  }
+  let displayedTabId = null;
   function updateChrome() {
     const t = activeTab();
-    const focused = document.activeElement === el.omnibox;
-    if (!focused) {
-      el.omnibox.value = t ? (t.url === 'native://newtab' ? '' : t.url) : '';
+    const changed = displayedTabId !== (t?.id ?? null);
+    displayedTabId = t?.id ?? null;
+    const focused = document.hasFocus() && document.activeElement === el.omnibox;
+    if (!focused || changed) {
+      el.omnibox.value = t ? (t.url === 'native://newtab' ? '' : displayAddress(t.url)) : '';
     }
-    el.omnibox.placeholder = t && t.url === 'native://newtab' ? 'Search or type a URL' : (t ? t.url : 'Search or type a URL');
+    el.omnibox.placeholder = t && t.url === 'native://newtab' ? 'Search or type a URL' : (t ? displayAddress(t.url) : 'Search or type a URL');
     el.back.disabled = !(t && t.can_go_back);
     el.forward.disabled = !(t && t.can_go_forward);
     $('#zoom-label').textContent = `${Math.round(((t && t.zoom) || 1) * 100)}%`;
@@ -413,6 +429,7 @@ import { bridge } from './sidebar/mcp.js';
   function classifyChip(text) {
     const t = text.trim();
     if (!t) return 'Search';
+    if (/^(?:"?(?:[a-z]:(?:[\\/]|$)|\\\\|\/))/i.test(t)) return 'URL';
     if (/^[a-z][a-z0-9+.-]*:/i.test(t)) return 'URL';
     if (/^(localhost|(\d{1,3}\.){3}\d{1,3})(:\d+)?(\/|$)/i.test(t)) return 'URL';
     if (!/\s/.test(t) && /^[^.]+\.[a-zA-Z]{2,}([/:?#]|$)/.test(t)) return 'URL';
@@ -506,6 +523,7 @@ import { bridge } from './sidebar/mcp.js';
       invoke('shell_omnibox', { operation: 'activate', text: el.omnibox.value });
     } else {
       invoke('shell_omnibox', { operation: 'activate', text: el.omnibox.value, url: r.url });
+      if (r.url) focusPage();
     }
     closeDropdown();
   }
@@ -879,6 +897,7 @@ import { bridge } from './sidebar/mcp.js';
   document.getElementById('btn-ai').addEventListener('click', () => invoke('shell_ui', { operation: 'shortcut', name: 'ask_ai' }));
   el.settings.addEventListener('click', () => invoke('shell_settings', { operation: 'open' }));
   el.newTab.addEventListener('click', () => invoke('shell_tab', { operation: 'open' }));
+  $('#new-files').addEventListener('click', () => invoke('shell_files', { operation: 'open' }));
   el.newCanvas.addEventListener('click', () => {
     const r = el.newCanvas.getBoundingClientRect();
     openItemMenu(null, r.left, r.bottom + 2, GRIDS.map(({ rows, cols }) => ({
@@ -991,7 +1010,7 @@ import { bridge } from './sidebar/mcp.js';
     updateChrome();
     refreshFindTarget();
   });
-  on('tab.navigated', (p) => {
+  for (const event of ['tab.navigated', 'tab.updated']) on(event, (p) => {
     if (!p || p.id == null) return;
     const i = state.tabs.findIndex((t) => t.id === p.id);
     if (i >= 0) {

@@ -8,7 +8,7 @@
 
 use serde_json::{json, Value};
 
-use super::ai_glue::is_readable_url;
+use super::ai_glue::allows_page_actions;
 use super::AppState;
 use super::operations::{Evaluation, Chain};
 use crate::tabs::TabId;
@@ -37,7 +37,7 @@ impl AppState {
                 None => self.active.into_iter().collect(),
             },
         };
-        targets.retain(|t| self.tabs.get(*t).is_some_and(|tab| is_readable_url(&tab.url)));
+        targets.retain(|t| self.tabs.get(*t).is_some_and(|tab| allows_page_actions(&tab.url)));
         if targets.is_empty() {
             return Err("there is no web page here to clean (a new tab, settings and PDFs have no popups)".into());
         }
@@ -60,6 +60,8 @@ impl AppState {
             script: DISMISS_SCRIPT.to_string(),
             attempts: 0,
             is_read: false,
+            selection: false,
+            read_range: (0, 60_000),
             chain: Some(Chain { rest, results: Vec::new(), reply }),
         };
         self.api.evals.insert(id, eval);

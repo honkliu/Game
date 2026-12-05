@@ -13,7 +13,9 @@
   "dependencies": {
     "@preact/signals": "^2.11.4",
     "dompurify": "^3.4.17",
+    "katex": "0.19.1",
     "marked": "^18.2.0",
+    "mermaid": "11.17.2",
     "preact": "^11.2.0"
   },
   "devDependencies": {

@@ -47,11 +47,13 @@ it('native chrome sends canonical operations while retaining empty cells, monito
     await flush();
     sent.length = 0;
     click('new-tab');
+    click('new-files');
     click('btn-back');
     click('win-drag');
     document.getElementById('win-drag')!.dispatchEvent(new MouseEvent('mousedown', { button: 0 }));
     expect(sent.map(({ cmd, payload }) => [cmd, payload])).toEqual([
       ['shell_tab', { operation: 'open' }],
+      ['shell_files', { operation: 'open' }],
       ['shell_page_navigation', { operation: 'back' }],
       ['shell_window', { operation: 'drag' }],
     ]);
@@ -88,6 +90,28 @@ it('native chrome sends canonical operations while retaining empty cells, monito
     });
     expect(document.getElementById('monitor-picker')!.hidden).toBe(true);
     const hasFocus = vi.spyOn(document, 'hasFocus').mockReturnValue(false);
+    const address = document.getElementById('omnibox') as HTMLInputElement;
+    const activateAddress = (id: number, url: string) => listeners.get('state.tabs')!({
+      tabs: [{ id, url, title: 'Local file', active: true }], groups: [], active_tab_id: id, canvas: null,
+    });
+    const localPath = 'Q:\\papers\\\u53d8\u6362 # +.md';
+    activateAddress(2, `native://files?path=${encodeURIComponent(localPath)}`);
+    expect(address.value).toBe(localPath);
+    listeners.get('tab.updated')!({ id: 2, url: `native://files?path=${encodeURIComponent('Q:\\papers')}`, title: 'Folder' });
+    expect(address.value).toBe('Q:\\papers');
+    address.focus();
+    hasFocus.mockReturnValue(true);
+    address.value = 'unfinished address';
+    activateAddress(2, 'https://unchanged-cell.test');
+    expect(address.value).toBe('unfinished address');
+    activateAddress(3, 'file:///Q:/papers/report%20%23%20%2B.pdf');
+    expect(address.value).toBe('Q:\\papers\\report # +.pdf');
+    address.value = 'stale native focus';
+    hasFocus.mockReturnValue(false);
+    activateAddress(3, 'file://server/share/folder%20name/picture.png');
+    expect(address.value).toBe('\\\\server\\share\\folder name\\picture.png');
+    activateAddress(4, 'https://example.test/a%20b');
+    expect(address.value).toBe('https://example.test/a%20b');
     sent.length = 0;
     listeners.get('shell.focus_changed')!({ scope: 'cycle' });
     expect(sent.map(({ cmd, payload }) => [cmd, payload])).toEqual([

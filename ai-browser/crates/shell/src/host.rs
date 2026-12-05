@@ -88,6 +88,7 @@ pub fn is_internal_page(url: &str, page: &str) -> bool {
 pub fn resolve_navigation(text: &str, search_template: &str) -> (String, bool) {
     match omnibox::classify(text) {
         omnibox::Intent::Url(u) => (u, true),
+        omnibox::Intent::LocalPath(path) => (crate::files::page_url(Some(&path)), true),
         omnibox::Intent::Search(q) => (omnibox::search_url(search_template, &q), true),
         omnibox::Intent::Command { .. } | omnibox::Intent::Find(_) | omnibox::Intent::Ask { .. } => (String::new(), false),
     }

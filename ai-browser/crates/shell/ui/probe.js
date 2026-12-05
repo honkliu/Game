@@ -46,16 +46,16 @@
   }
 
   function report() {
-    var sel = window.getSelection();
-    var text = sel ? String(sel.toString()) : '';
+    var selected = window.__riverSelection && window.__riverSelection.capture();
+    var text = selected ? selected.text : '';
     if (text.trim().length === 0) {
+      if (!document.hasFocus()) return;
       if (last !== '') { last = ''; post({ ai: 'sel', text: '', rect: null }); }
       return;
     }
-    if (text === last) return;
-    last = text;
-    var r = sel.getRangeAt(0).getBoundingClientRect();
-    post({ ai: 'sel', text: text, rect: [r.left, r.top, r.width, r.height] });
+    if (selected.selection_id === last) return;
+    last = selected.selection_id;
+    post({ ai: 'sel', text: text, rect: selected.rect });
   }
 
   // Many sites call window.open('') and then set the new window's location. The host

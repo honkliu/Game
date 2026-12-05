@@ -103,6 +103,7 @@ impl AppState {
         server.apply(prepared);
         self.settings = candidate;
         self.api.river_mcp_error = None;
+        self.wv_files_reconnect();
         if self.ai.link.is_some()
             && self
                 .ai_request(

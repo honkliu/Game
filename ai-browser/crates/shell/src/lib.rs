@@ -22,6 +22,7 @@ pub mod api_server;
 pub mod app;
 pub mod bookmarks;
 pub mod downloads;
+pub mod files;
 pub mod history;
 pub mod host;
 pub mod ipc;

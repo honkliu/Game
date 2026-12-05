@@ -2,8 +2,8 @@
 // state/event updates use the same authenticated server as external agents.
 
 export const COMMANDS = [
-  'shell_tab', 'shell_canvas', 'shell_page_read', 'shell_page_navigate',
-  'shell_page_click', 'shell_page_fill', 'shell_page_popups_dismiss',
+  'shell_tab', 'shell_files', 'shell_canvas', 'shell_page_read', 'shell_page_navigate',
+  'shell_page_click', 'shell_page_fill', 'shell_page_selection', 'shell_page_popups_dismiss',
   'shell_page_url_copy', 'shell_page_scroll_to', 'shell_page_snapshot',
   'shell_page_navigation', 'shell_page_zoom', 'shell_page_find',
   'shell_cookie', 'shell_storage', 'shell_tab_group', 'shell_history',
@@ -40,7 +40,7 @@ interface EventBatch {
   events: { sequence: number; event: string; payload: Payload }[];
 }
 
-export function createMcpClient(connection?: ConnectionInfo, options: { fetch?: typeof fetch; timeoutMs?: number; reconnectMs?: number; onCursor?: (sequence: number) => void; onConnection?: (connection: ConnectionInfo) => void } = {}): ShellClient {
+export function createMcpClient(connection?: ConnectionInfo, options: { events?: boolean; fetch?: typeof fetch; timeoutMs?: number; reconnectMs?: number; onCursor?: (sequence: number) => void; onConnection?: (connection: ConnectionInfo) => void } = {}): ShellClient {
   const fetcher: typeof fetch = options.fetch ?? ((...args) => globalThis.fetch(...args));
   const timeoutMs = options.timeoutMs ?? 150_000;
   let next = 0;
@@ -80,13 +80,13 @@ export function createMcpClient(connection?: ConnectionInfo, options: { fetch?: 
     }).catch(() => undefined).finally(() => { clearTimeout(timer); requests.delete(controller); });
   }
 
-  async function rpc(method: string, params: object = {}, notification = false): Promise<Payload> {
+  async function rpc(method: string, params: object = {}, notification = false, nativeCopy = false): Promise<Payload> {
     if (closed) throw new Error('Shell MCP client closed');
     if (!connection) throw new Error('Shell MCP connection unavailable');
     const controller = new AbortController();
     const id = notification ? undefined : ++next;
     requests.add(controller);
-    const timer = setTimeout(() => controller.abort(new Error(`${method} timed out; the operation may have completed`)), timeoutMs);
+    const timer = nativeCopy ? undefined : setTimeout(() => controller.abort(new Error(`${method} timed out; the operation may have completed`)), timeoutMs);
     try {
       const response = await fetcher(connection.url, {
         method: 'POST', headers: { ...headers(), 'Content-Type': 'application/json' },
@@ -200,6 +200,10 @@ export function createMcpClient(connection?: ConnectionInfo, options: { fetch?: 
     session = null;
     await rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'ai-browser-ui', version: '1' }, ...(connection?.client_id ? { _meta: { 'river.client_id': connection.client_id } } : {}) });
     await rpc('notifications/initialized', {}, true);
+    if (options.events === false) {
+      emit('mcp.connected', {});
+      return;
+    }
     if (cursor === undefined) cursor = (await read<EventBatch>('shell://events')).sequence;
     await rpc('resources/subscribe', { uri: 'shell://events' });
     stream?.abort();
@@ -237,7 +241,8 @@ export function createMcpClient(connection?: ConnectionInfo, options: { fetch?: 
     get ready() { return ensure(); },
     async invoke<T>(cmd: Command, payload: object = {}): Promise<T> {
       await ensure();
-      const result = await rpc('tools/call', { name: cmd, arguments: payload });
+      const nativeCopy = cmd === 'shell_files' && (payload as { operation?: string }).operation === 'paste';
+      const result = await rpc('tools/call', { name: cmd, arguments: payload }, false, nativeCopy);
       if (result.isError) throw new Error(result.content?.map((item: { text?: string }) => item.text ?? '').join('\n') || 'Shell operation failed');
       if (result.structuredContent !== undefined) return result.structuredContent as T;
       const text = result.content?.find((item: { type: string }) => item.type === 'text')?.text;
@@ -279,7 +284,7 @@ declare global {
   }
 }
 
-export function bridge(): ShellClient {
+export function bridge(options: { events?: boolean } = {}): ShellClient {
   if (!window.__shell) {
     let connection = window.__shellMcpBootstrap;
     delete window.__shellMcpBootstrap;
@@ -298,7 +303,7 @@ export function bridge(): ShellClient {
       try { window.sessionStorage.setItem(key, JSON.stringify({ url: connection?.url, cursor: checkpoint, ...(connection?.client_id ? { connection } : {}) })); }
       catch { /* Cursor recovery still works for the live connection. */ }
     };
-    const client = createMcpClient(connection, { onCursor(cursor) { checkpoint = cursor; save(); },
+    const client = createMcpClient(connection, { events: options.events, onCursor(cursor) { checkpoint = cursor; save(); },
       onConnection(next) { connection = next; save(); } });
     window.__shell = client;
     window.addEventListener('pagehide', () => client.close(), { once: true });

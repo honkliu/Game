@@ -35,6 +35,8 @@ impl Mode {
 pub enum Intent {
     /// Navigate to this absolute URL.
     Url(String),
+    /// An explicit local path, never an implicit web search.
+    LocalPath(String),
     /// Issue this string as a search query on the configured engine.
     Search(String),
     /// Run the command verb (`> foo bar` → verb `foo`, args `bar`).
@@ -48,7 +50,7 @@ pub enum Intent {
 impl Intent {
     pub fn mode(&self) -> Mode {
         match self {
-            Intent::Url(_) => Mode::Url,
+            Intent::Url(_) | Intent::LocalPath(_) => Mode::Url,
             Intent::Search(_) => Mode::Search,
             Intent::Command { .. } => Mode::Command,
             Intent::Find(_) => Mode::Find,
@@ -235,6 +237,20 @@ pub fn classify(raw: &str) -> Intent {
     if trimmed.is_empty() {
         return Intent::Search(String::new());
     }
+    let path = trimmed.strip_prefix('"').and_then(|path| path.strip_suffix('"')).unwrap_or(trimmed);
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+        && (bytes.len() == 2 || matches!(bytes[2], b'\\' | b'/')) {
+        return Intent::LocalPath(if bytes.len() == 2 { format!("{path}\\") } else { path.to_string() });
+    }
+    if path.starts_with("\\\\") || path.starts_with('/') {
+        return Intent::LocalPath(path.to_string());
+    }
+    if path.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("file:")) {
+        let local = url::Url::parse(path).ok().and_then(|url| url.to_file_path().ok())
+            .map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
+        return Intent::LocalPath(local);
+    }
     if let Some(ask) = classify_ai_task(trimmed) {
         return ask;
     }
@@ -315,6 +331,24 @@ pub fn search_url(template: &str, query: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absolute_local_paths_are_never_implicit_searches() {
+        for path in [r"Q:\papers\变换（上） # +.md", "Q:/missing/file.zip", r"\\server\share\folder name", "/tmp/document.txt"] {
+            assert_eq!(classify(path), Intent::LocalPath(path.into()));
+            assert_eq!(classify(&format!("\"{path}\"")), Intent::LocalPath(path.into()));
+        }
+        assert_eq!(classify("Q:"), Intent::LocalPath("Q:\\".into()));
+        assert_eq!(classify(r"? Q:\missing.zip"), Intent::Search(r"Q:\missing.zip".into()));
+    }
+
+    #[test]
+    fn file_urls_decode_to_local_paths() {
+        let path = std::env::temp_dir().join("local # + 变换.md");
+        let url = url::Url::from_file_path(&path).unwrap();
+        assert_eq!(classify(url.as_str()), Intent::LocalPath(path.to_string_lossy().into_owned()));
+        assert!(matches!(classify("file://%invalid"), Intent::LocalPath(_)));
+    }
 
     #[test]
     fn command_prefix_wins_over_everything() {

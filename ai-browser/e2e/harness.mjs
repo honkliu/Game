@@ -161,7 +161,7 @@ export async function startFixtures() {
   return { port, close: () => server.close() };
 }
 
-export async function launch({ modelPort, debugPort = 9444, withProvider = true, profilePath } = {}) {
+export async function launch({ modelPort, debugPort = 9444, withProvider = true, profilePath, captureOutput = false } = {}) {
   const exe = process.env.BROWSER_EXE || path.join(os.tmpdir(), 'ai-target', 'debug', 'river_browser.exe');
   const profile = profilePath || fs.mkdtempSync(path.join(os.tmpdir(), 'ai-e2e-'));
   const data = path.join(profile, 'native-browser');
@@ -180,8 +180,12 @@ export async function launch({ modelPort, debugPort = 9444, withProvider = true,
   const child = spawn(exe, [], {
     env: { ...process.env, LOCALAPPDATA: profile, AI_BROWSER_DATA_DIR: data,
       BROWSER_AI_KEY: withProvider && modelPort ? 'test-key' : '', BROWSER_DEBUG_PORT: String(debugPort) },
-    stdio: 'ignore',
+    stdio: captureOutput ? 'pipe' : 'ignore',
   });
+  let output = '';
+  if (captureOutput) for (const stream of [child.stdout, child.stderr]) {
+    stream.on('data', chunk => { output = (output + chunk.toString()).slice(-20_000); });
+  }
   let browser;
   for (let i = 0; i < 60 && !browser; i++) {
     await sleep(500);
@@ -202,7 +206,7 @@ export async function launch({ modelPort, debugPort = 9444, withProvider = true,
   await shell.waitForFunction(() => !!window.__shell);
   await shell.evaluate(() => window.__shell.ready);
   const app = {
-    child, browser, ctx, shell, profile, data, find,
+    child, browser, ctx, shell, profile, data, find, output: () => output,
     invoke: (cmd, payload = {}) => shell.evaluate(([c, p]) => window.__shell.invoke(c, p), [cmd, payload]),
     pageWith: async (urlRe, timeout) => find(urlRe, timeout),
     async close() {

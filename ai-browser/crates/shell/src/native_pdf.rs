@@ -39,7 +39,7 @@ static WORKER: OnceLock<mpsc::Sender<Command>> = OnceLock::new();
 enum Command {
     Open(u64, isize, String, String, Arc<AtomicBool>, Selection),
     Close(u64),
-    Read(u64, Reply),
+    Read(u64, u64, u64, Reply),
     Find(u64, String, i64, Reply),
     Reveal(u64, String),
     Selection(u64),
@@ -114,8 +114,17 @@ impl Session {
     }
 
     pub fn read(&self, reply: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
+        self.read_range(0, 60_000, reply)
+    }
+
+    pub fn read_range(
+        &self,
+        offset: u64,
+        limit: u64,
+        reply: impl FnOnce(String) + Send + 'static,
+    ) -> Result<(), String> {
         self.sender
-            .send(Command::Read(self.id, Box::new(reply)))
+            .send(Command::Read(self.id, offset, limit, Box::new(reply)))
             .map_err(|error| error.to_string())
     }
 
@@ -219,7 +228,12 @@ impl Document {
         ))
     }
 
-    unsafe fn read(&self, automation: &IUIAutomation) -> Result<Value, String> {
+    unsafe fn read(
+        &self,
+        automation: &IUIAutomation,
+        offset: u64,
+        limit: u64,
+    ) -> Result<Value, String> {
         let deadline = Instant::now() + Duration::from_secs(2);
         let content = loop {
             if self.cancelled.load(Ordering::Relaxed) {
@@ -236,21 +250,34 @@ impl Document {
         let pattern: IUIAutomationTextPattern = content
             .GetCurrentPatternAs(UIA_TextPatternId)
             .map_err(|e| e.to_string())?;
+        let limit = limit.clamp(1, 60_000) as usize;
+        // UIA character units need not match extracted Unicode text offsets.
+        // Slice the captured text, not the native range's character positions.
+        let capture = offset
+            .saturating_add(limit as u64)
+            .saturating_add(1)
+            .saturating_mul(2);
+        let capture =
+            i32::try_from(capture).map_err(|_| "The requested text offset is too large")?;
+        let offset =
+            usize::try_from(offset).map_err(|_| "The requested text offset is too large")?;
         let raw = pattern
             .DocumentRange()
-            .and_then(|range| range.GetText(120_002))
+            .and_then(|range| range.GetText(capture))
             .map_err(|e| e.to_string())?
             .to_string();
         let count = raw.chars().count();
-        let text: String = raw.chars().take(60_000).collect();
+        let text: String = raw.chars().skip(offset).take(limit).collect();
+        let end = offset.saturating_add(text.chars().count());
+        let next = (end < count).then_some(end);
         if self.cancelled.load(Ordering::Relaxed) {
             return Err("The PDF document changed.".into());
         }
         Ok(json!({
-            "url": self.url, "title": self.title, "ready": "complete", "text": text,
+            "url": self.url, "title": self.title, "ready": "complete", "text": text, "offset": offset, "next_offset": next,
             "description": "", "headings": [], "forms": [], "fields": [], "links": [],
             "coverage": { "source": "webview2_native_pdf", "textChars": count,
-                "textTruncated": count > 60_000, "textCharsIsLowerBound": count > 60_000,
+                "textTruncated": offset > 0 || next.is_some(), "textCharsIsLowerBound": next.is_some(),
                 "omittedControls": 0, "omittedLinks": 0, "unreadFrames": 0 }
         }))
     }
@@ -484,12 +511,12 @@ fn worker(receiver: mpsc::Receiver<Command>, sender: mpsc::Sender<Command>) {
                     }
                     pending.remove(&id);
                 }
-                Ok(Command::Read(id, reply)) => {
+                Ok(Command::Read(id, offset, limit, reply)) => {
                     reply(encoded(
                         documents
                             .get(&id)
                             .ok_or_else(|| "The PDF is no longer loaded.".to_string())
-                            .and_then(|document| document.read(&automation)),
+                            .and_then(|document| document.read(&automation, offset, limit)),
                     ));
                 }
                 Ok(Command::Find(id, query, index, reply)) => {
