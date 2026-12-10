@@ -28,10 +28,13 @@ pub fn state(store: &Store, hub: &Hub) -> Value {
             "auto_approve": config.auto_approve,
             "custom_instructions": config.custom_instructions,
             "max_rounds": config.max_rounds,
+            "memory_directory": config.memory_directory,
+            "memory_mcp": config.memory_mcp,
         },
         "skills": store.skills().iter().map(|k| k.to_json(false)).collect::<Vec<_>>(),
         "prompts": store.prompts(),
         "mcp": hub.status(&config.mcp_servers),
+        "memory": store.memory_status(),
         "tools": tools,
         "tools_enabled": tools_enabled,
         "tools_error": tools_error,
@@ -171,7 +174,38 @@ pub fn handle(store: &Store, hub: &Hub, catalog: &Catalog, p: &Value) -> Result<
             if let Some(v) = p.get("max_rounds").and_then(Value::as_u64) {
                 c.max_rounds = u32::try_from(v.max(1)).map_err(|_| "max_rounds is too large")?;
             }
+            if let Some(value) = p.get("memory_directory") {
+                c.memory_directory = match value {
+                    Value::Null => None,
+                    Value::String(path) if !path.trim().is_empty() => Some(path.into()),
+                    _ => return Err("memory_directory must be a nonempty path or null".into()),
+                };
+            }
+            if let Some(value) = p.get("memory_mcp") {
+                c.memory_mcp = if value.is_null() {
+                    None
+                } else {
+                    let mut server: McpServerConfig = serde_json::from_value(value.clone())
+                        .map_err(|error| format!("Invalid memory MCP configuration: {error}"))?;
+                    if server.command.is_some() || !server.args.is_empty() {
+                        return Err("Memory MCP requires an HTTP(S) URL".into());
+                    }
+                    let url = server.url.as_deref().ok_or("Memory MCP URL is required")?;
+                    let parsed = url::Url::parse(url).map_err(|_| "Invalid memory MCP URL")?;
+                    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none()
+                        || !parsed.username().is_empty() || parsed.password().is_some()
+                        || parsed.query().is_some() || parsed.fragment().is_some() {
+                        return Err("Use an HTTP(S) memory MCP URL without credentials, query or fragment".into());
+                    }
+                    server.id = "river-memory".into();
+                    server.name = "River memory".into();
+                    Some(server)
+                };
+            }
             store.save_config(&c)?;
+            if p.get("memory_mcp").is_some() || p.get("memory_directory").is_some() {
+                store.memory_reconnect();
+            }
             Ok(state(store, hub))
         }
         ("shell_agent_prompt", "save") => {
@@ -271,9 +305,14 @@ pub fn handle(store: &Store, hub: &Hub, catalog: &Catalog, p: &Value) -> Result<
         }
         ("shell_agent_mcp", "sync") => {
             hub.reconnect_all(&store.config().mcp_servers);
+            store.memory_reconnect();
             Ok(state(store, hub))
         }
         ("shell_agent_mcp", "retry") => {
+            if s(p, "id") == "river-memory" {
+                store.memory_reconnect();
+                return Ok(state(store, hub));
+            }
             hub.sync(&store.config().mcp_servers);
             hub.reconnect(s(p, "id"));
             Ok(state(store, hub))

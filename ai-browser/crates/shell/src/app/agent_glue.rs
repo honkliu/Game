@@ -43,6 +43,10 @@ impl AppState {
             return Err("the agent is already working; stop it first".into());
         }
         let messages = p.get("messages").cloned().filter(Value::is_array).ok_or("no messages")?;
+        let conversation = p.get("conversation_id").filter(|v| !v.is_null()).map(|value| {
+            value.as_str().filter(|id| ai_utility::agent::store::valid_id(id))
+                .ok_or("invalid conversation_id").map(str::to_string)
+        }).transpose()?;
         self.ai_ensure_link().map_err(|f| failure_message(&f))?;
         self.ai.agent_seq += 1;
         let run = self.ai.agent_seq;
@@ -50,6 +54,7 @@ impl AppState {
             "run_id": run, "messages": messages, "page": ctx["page"], "tabs": ctx["tabs"],
             "model": p.get("model"), "loaded_skills": p.get("loaded_skills").cloned().unwrap_or_else(|| json!([])),
             "nav_mode": p.get("nav_mode"),
+            "conversation_id": conversation,
         });
         if ctx["discussion"].is_object() {
             params["discussion"] = ctx["discussion"].clone();
@@ -67,6 +72,7 @@ impl AppState {
         }
         let question = messages.as_array().and_then(|m| m.iter().rev()
             .find(|m| m["role"] == "user")).and_then(|m| m["content"].as_str()).unwrap_or("");
+        self.ai.ui.conversation_id = conversation;
         self.ai.ui.begin_agent(run, question, json!({
             "title": ctx["page"]["title"], "url": ctx["page"]["url"],
             "selectionChars": ctx["page"]["selection"].as_str().map_or(0, |s| s.chars().count()),
@@ -392,7 +398,8 @@ impl AppState {
     // ---- agent → browser ------------------------------------------------
 
     /// Forward a run event to the sidebar; a `done`/`error` frees the slot.
-    pub(super) fn agent_on_event(&mut self, event: Value) {
+    pub(super) fn agent_on_event(&mut self, mut event: Value) {
+        event["conversation_id"] = json!(self.ai.ui.conversation_id);
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
         if matches!(kind, "done" | "error") {
             let run = event.get("run_id").and_then(Value::as_u64).unwrap_or(0);

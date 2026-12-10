@@ -2,7 +2,7 @@
 name = "ai-utility"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.89"
 license = "MIT"
 publish = false
 description = "AI-native browser: the AI utility process (providers, routing, prompts, task and action loops) speaking NDJSON frames to the shell"
@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 ai-platform-contract = { path = "../contract" }
+getrandom = "0.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # Streaming SSE over rustls. Redirects are disabled in code so the API key can
@@ -27,8 +28,8 @@ sha2 = "0.10"
 url = "2"
 
 [dev-dependencies]
+rustblade = { path = "../../../../MoonShot/RustBlade" }
 httparse = "1"
-getrandom = "0.3"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 
 [lints.rust]

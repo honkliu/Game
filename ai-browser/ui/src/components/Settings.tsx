@@ -5,7 +5,7 @@ import type { AgentState, McpServer, SkillInfo, SkillMode } from '../types';
 import { ToolsSettings } from './ToolsSettings';
 import { ModelsSettings } from './ModelsSettings';
 
-const MODES: SkillMode[] = ['always-on', 'auto', 'off'];
+const MODES: SkillMode[] = ['always-on', 'auto', 'manual', 'off'];
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Runs a save-style operation and reports its outcome next to the button. */
@@ -106,7 +106,7 @@ function SkillsTab({ s }: { s: AgentState }) {
   if (editing) return <SkillEditor e={editing} done={() => { skillDraft.value = null; setEditing(null); }} />;
   return (
     <>
-      <p class="ag-help">A skill is a playbook the agent follows. "always-on" is added to every run, "auto" is loaded by the agent when the task matches its description or triggers, "off" is disabled.</p>
+      <p class="ag-help">A skill is a playbook the agent follows. "always-on" is added to every run, "auto" is loaded when the task matches, "manual" is omitted from automatic discovery but can be requested by name, and "off" is disabled. A skill package can also contain references, scripts and assets; resource access never executes scripts.</p>
       <div><button type="button" class="chip-btn is-accent" onClick={() => setEditing({ skill: { id: '', name: '', description: '', triggers: [], mode: 'auto', instructions: '' }, isNew: true })}>New skill</button></div>
       {s.skills.map((k) => (
         <section class="ag-card" key={k.id}>
@@ -150,6 +150,7 @@ function SkillEditor({ e, done }: { e: { skill: Partial<SkillInfo>; isNew: boole
       <Field label="Trigger phrases (comma separated)"><input type="text" value={trig} onInput={(ev) => setTrig(ev.currentTarget.value)} /></Field>
       <Field label="Activation"><select value={mode} onChange={(ev) => setMode(ev.currentTarget.value as SkillMode)}>{MODES.map((m) => <option key={m} value={m}>{m}</option>)}</select></Field>
       <Field label="Instructions (markdown)"><textarea class="ag-edit" rows={14} spellcheck={false} value={ins} onInput={(ev) => setIns(ev.currentTarget.value)} /></Field>
+      {k.directory ? <p class="ag-help">Package folder: <code>{k.directory}</code>. Supporting files are accessed relative to this folder.</p> : null}
       <div>
         <button type="button" class="chip-btn is-accent" onClick={() => void save()}>Save skill</button>{' '}
         <button type="button" class="chip-btn" onClick={done}>Cancel</button> {a.view}
@@ -166,6 +167,7 @@ function McpTab({ s }: { s: AgentState }) {
   const set = (r: AgentState) => { agentState.value = r; };
   return (
     <>
+      <MemorySettings s={s} />
       <p class="ag-help">MCP servers add tools to the agent. Tools that are not read-only ask for approval unless you mark the server trusted.</p>
       <div>
         <button type="button" class="chip-btn is-accent" onClick={() => setEditing({ id: '', name: '', url: '', command: '', args: [], enabled: true, trust: false })}>Add server</button>{' '}
@@ -195,6 +197,62 @@ function McpTab({ s }: { s: AgentState }) {
       ))}
     </>
   );
+}
+
+function MemorySettings({ s }: { s: AgentState }) {
+  const [external, setExternal] = useState(!!s.config.memory_mcp);
+  const [enabled, setEnabled] = useState(s.config.memory_mcp?.enabled !== false);
+  const [url, setUrl] = useState(s.config.memory_mcp?.url || 'http://127.0.0.1:9000/memmcp');
+  const [token, setToken] = useState(s.config.memory_mcp?.token || '');
+  const [directory, setDirectory] = useState(s.config.memory_directory ?? null);
+  const localDirectory = s.memory?.managed ? s.memory.directory : null;
+  const serverDirectory = s.memory?.managed === false ? s.memory.directory : null;
+  const a = useAction();
+  const save = async () => {
+    const override = directory?.trim() || null;
+    const result = await call('shell_agent', 'config_set', {
+      memory_directory: override,
+      memory_mcp: external ? { id: 'river-memory', name: 'River memory', url: url.trim(), token: token || null, enabled, trust: false } : null,
+    });
+    setDirectory(override);
+    return result;
+  };
+  const open = async () => {
+    const current = await call<AgentState>('shell_agent', 'state_get');
+    let target = current.memory?.ui_url || s.memory?.ui_url;
+    if (!target && external) {
+      const parsed = new URL(url);
+      parsed.pathname = parsed.pathname.replace(/\/(?:memmcp|mcp)\/?$/, '/ui/');
+      parsed.search = '';
+      parsed.hash = '';
+      if (token) {
+        parsed.pathname = parsed.pathname.replace(/\/ui\/$/, '/');
+        parsed.searchParams.set('token', token);
+      }
+      target = parsed.href;
+    }
+    if (!target) throw new Error('Memory UI is not available. Reconnect the memory server first.');
+    await native.invoke('shell_settings', { operation: 'link_open', url: target });
+  };
+  return <section class="ag-card">
+    <div class="ag-card-h"><b>River memory</b><span class={'ag-badge ' + (s.memory?.status === 'connected' ? 'is-ok' : s.memory?.error ? 'is-bad' : '')}>{s.memory?.status || 'not connected'}</span></div>
+    <p class="ag-help">Searchable conversation history and durable notes use Shennong memory MCP. Browsing and chat remain available when memory is disconnected.</p>
+    <label class="ag-check"><input type="checkbox" checked={external} onChange={event => setExternal(event.currentTarget.checked)} /><span> Connect to an existing memory MCP server</span></label>
+    {external ? <>
+      <label class="ag-check"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.currentTarget.checked)} /><span> Enable memory MCP</span></label>
+      <Field label="Memory MCP URL"><input type="url" value={url} onInput={event => setUrl(event.currentTarget.value)} /></Field>
+      <Field label="Bearer token (optional)"><input type="password" autoComplete="off" value={token} onInput={event => setToken(event.currentTarget.value)} /></Field>
+      <Field label="Server memory directory"><input type="text" readOnly value={serverDirectory || ''} placeholder={s.memory?.status === 'connected' ? 'Not reported by this server' : 'Available after connecting'} /></Field>
+      <p class="ag-help">This is a path on the memory server, not necessarily on this computer.</p>
+    </> : <Field label="Local memory directory (clear to use the profile default)"><input type="text" value={directory ?? localDirectory ?? ''} placeholder={localDirectory || 'Profile default'} onInput={event => setDirectory(event.currentTarget.value)} /></Field>}
+    {s.memory?.url ? <p class="ag-help"><a href={s.memory.ui_url || s.memory.url} onClick={event => { event.preventDefault(); void open().catch(error => setStatus(errText(error), 'error')); }}>{s.memory.url}</a></p> : null}
+    {s.memory?.error ? <p class="ag-error">{s.memory.error}</p> : null}
+    <div>
+      <button type="button" class="chip-btn is-accent" onClick={() => void a.run('Saving…', save)}>Save</button>{' '}
+      <button type="button" class="chip-btn" onClick={() => void a.run('Connecting…', () => call('shell_agent_mcp', 'retry', { id: 'river-memory' }))}>Reconnect</button>{' '}
+      <button type="button" class="chip-btn" onClick={() => void open().catch(error => setStatus(errText(error), 'error'))}>Open River memory</button>{' '}{a.view}
+    </div>
+  </section>;
 }
 
 function McpEditor({ m, done }: { m: Partial<McpServer>; done: () => void }) {

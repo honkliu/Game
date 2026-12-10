@@ -1893,6 +1893,12 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
         platform::show_fatal(&format!("Cannot create {}\n\n{e}", dir.display()));
         std::process::exit(2);
     }
+    let memory_directory = dir.clone();
+    std::thread::spawn(move || {
+        if ai_utility::agent::store::Store::new(&memory_directory).memory_tool("memory_info", &serde_json::json!({})).is_err() {
+            eprintln!("River memory MCP is unavailable; browsing and chat remain available");
+        }
+    });
     let (settings, settings_warn) = settings::load(&dir.join("settings.json"));
     let store = match Store::open(&dir.join("data.db"), settings.history_cap) {
         Ok(s) => s,

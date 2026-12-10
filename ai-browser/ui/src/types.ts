@@ -118,7 +118,7 @@ export interface Candidate {
 
 // ── agent engine state ───────────────────────────────────────────────────
 
-export type SkillMode = 'always-on' | 'auto' | 'off';
+export type SkillMode = 'always-on' | 'auto' | 'manual' | 'off';
 
 export interface SkillInfo {
   id: string;
@@ -128,6 +128,7 @@ export interface SkillInfo {
   mode: SkillMode;
   builtin?: boolean;
   instructions?: string;
+  directory?: string | null;
 }
 
 export interface PromptInfo {
@@ -186,7 +187,8 @@ export interface ConfiguredTool {
 }
 
 export interface AgentState {
-  config: { auto_approve: boolean; custom_instructions: string; max_rounds: number };
+  config: { auto_approve: boolean; custom_instructions: string; max_rounds: number; memory_directory?: string | null; memory_mcp?: (McpServer & { token?: string | null }) | null };
+  memory?: { status: string; error?: string; url?: string; ui_url?: string; managed?: boolean; directory?: string | null };
   skills: SkillInfo[];
   prompts: PromptInfo[];
   mcp: McpServer[];
@@ -292,7 +294,7 @@ export interface AskTurn {
 
 export type Turn = AgentTurn | AskTurn;
 
-export type AgentEvent = { state_seq?: number } & (
+export type AgentEvent = { state_seq?: number; conversation_id?: string | null } & (
   | { type: 'queued'; run_id: number; turn: Omit<AgentTurn, 'id'> }
   | { type: 'start'; run_id: number; model?: string }
   | { type: 'round'; run_id: number; n: number }

@@ -11,6 +11,34 @@ import { promisify } from 'node:util';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+export async function stopMemoryService(data) {
+  const file=path.join(data,'memory','shennong-service.json');
+  if(!fs.existsSync(file))return;
+  let descriptor;
+  try{
+    descriptor=JSON.parse(fs.readFileSync(file,'utf8'));
+    const expected=path.resolve(data,'memory','memory.idx').toLowerCase();
+    const actual=path.resolve(descriptor.index_path.replace(/^\\\\\?\\/, '')).toLowerCase();
+    if(actual!==expected||!Number.isSafeInteger(descriptor.pid)||descriptor.pid<=0)return;
+    const origin=new URL(descriptor.url);
+    if(origin.protocol!=='http:'||origin.hostname!=='127.0.0.1')return;
+    const response=await fetch(new URL('/v1/health/ready',origin),{
+      headers:{Authorization:`Bearer ${descriptor.token}`},signal:AbortSignal.timeout(2000),
+    });
+    const ready=await response.json();
+    if(!response.ok||ready.index!==descriptor.index_path)return;
+    process.kill(descriptor.pid);
+    for(let i=0;i<100;i++){
+      try{process.kill(descriptor.pid,0)}catch{return}
+      await sleep(50);
+    }
+    throw new Error('Test-owned memory service did not exit');
+  }catch(error){
+    if(error.code==='ESRCH'||error.cause?.code==='ECONNREFUSED')return;
+    throw error;
+  }
+}
+
 /** Read/select synthetic PDF content through the native provider, scoped to this test process. */
 export async function nativePdfText(pid, marker, select = null, { clearSelection = false } = {}) {
   const encoded = value => Buffer.from(typeof value === 'string' ? value : '', 'utf8').toString('base64');
@@ -214,6 +242,7 @@ export async function launch({ modelPort, debugPort = 9444, withProvider = true,
       if (child.exitCode === null && child.signalCode === null) {
         await new Promise(resolve => { child.once('exit', resolve); child.kill(); });
       }
+      await stopMemoryService(data);
       fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };

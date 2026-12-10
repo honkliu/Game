@@ -328,6 +328,7 @@ impl AppState {
             }
             ("shell_download", "list_clear") => self.wv_download_list_clear(),
             ("shell_settings", "river_mcp_get") => self.wv_river_mcp_get().map(Some),
+            ("shell_settings", "link_open") => self.wv_settings_link_open(p).map(Some),
             ("shell_settings", "river_mcp_apply") => self.wv_river_mcp_apply(&p["value"]).map(Some),
             ("shell_settings", "set") => {
                 let key = p.get("key").and_then(Value::as_str).ok_or("missing key")?;

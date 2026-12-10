@@ -11,6 +11,7 @@ const MAX_TEXT: usize = 128_000;
 pub struct UiState {
     sequence: u64,
     turns: VecDeque<Value>,
+    pub conversation_id: Option<String>,
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -46,10 +47,11 @@ impl UiState {
     pub fn clear_finished(&mut self) {
         self.sequence += 1;
         self.turns.retain(|t| matches!(t["status"].as_str(), Some("running" | "pending")));
+        if self.turns.is_empty() { self.conversation_id = None; }
     }
 
     pub fn snapshot(&self) -> Value {
-        json!({ "sequence": self.sequence, "turns": self.turns })
+        json!({ "sequence": self.sequence, "turns": self.turns, "conversation_id": self.conversation_id })
     }
 
     pub fn agent_turn(&self, run: u64) -> Option<&Value> {
@@ -179,6 +181,7 @@ mod tests {
     #[test]
     fn completed_agent_state_survives_without_a_ui_and_clears_for_new_chat() {
         let mut state = UiState::default();
+        state.conversation_id = Some("saved-chat".into());
         state.begin_agent(7, "question", json!({}));
         state.record("agent.event", &mut json!({ "run_id": 7, "type": "thinking", "text": "Check " }));
         state.record("agent.event", &mut json!({ "run_id": 7, "type": "thinking", "text": "the page" }));
@@ -188,8 +191,10 @@ mod tests {
         assert_eq!(snapshot["turns"][0]["status"], "done");
         assert_eq!(snapshot["turns"][0]["text"], "answer");
         assert_eq!(snapshot["turns"][0]["reasoning"], "Check the page");
+        assert_eq!(snapshot["conversation_id"], "saved-chat");
         state.clear_finished();
         assert_eq!(state.snapshot()["turns"], json!([]));
+        assert!(state.snapshot()["conversation_id"].is_null());
     }
 
     #[test]

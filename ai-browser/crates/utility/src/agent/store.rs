@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -53,7 +54,13 @@ pub struct AgentConfig {
     pub custom_instructions: String,
     #[serde(default = "default_rounds")]
     pub max_rounds: u32,
-    /// Skill id → `always-on` | `auto` | `off`; overrides the skill's own default.
+    /// Absolute, or relative to the River profile. None uses `memory`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_directory: Option<PathBuf>,
+    /// Dedicated memory MCP endpoint. None manages a local Shennong service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mcp: Option<McpServerConfig>,
+    /// Skill id → activation mode; overrides the skill's own default.
     #[serde(default)]
     pub skill_modes: HashMap<String, String>,
     #[serde(default)]
@@ -72,6 +79,8 @@ impl Default for AgentConfig {
             auto_approve: false,
             custom_instructions: String::new(),
             max_rounds: default_rounds(),
+            memory_directory: None,
+            memory_mcp: None,
             skill_modes: HashMap::new(),
             mcp_servers: Vec::new(),
             tools: None,
@@ -82,6 +91,7 @@ impl Default for AgentConfig {
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    memory: Arc<super::memory::Memory>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,10 +100,11 @@ pub struct Skill {
     pub name: String,
     pub description: String,
     pub triggers: Vec<String>,
-    /// `always-on`, `auto` or `off` (after the user's override).
+    /// `always-on`, `auto`, `manual` or `off` (after the user's override).
     pub mode: String,
     pub builtin: bool,
     pub instructions: String,
+    pub directory: Option<PathBuf>,
 }
 
 impl Skill {
@@ -101,11 +112,22 @@ impl Skill {
         let mut v = json!({
             "id": self.id, "name": self.name, "description": self.description,
             "triggers": self.triggers, "mode": self.mode, "builtin": self.builtin,
+            "directory": self.directory,
         });
         if with_body {
             v["instructions"] = Value::String(self.instructions.clone());
         }
         v
+    }
+
+    pub fn prompt(&self) -> String {
+        match &self.directory {
+            Some(directory) => format!(
+                "{}\n\nSkill package: {} (id: {}). Use `skill_resource` with this skill_id to list or read package-relative references, scripts and assets. Reading a script does not execute it.",
+                self.instructions, directory.display(), self.id,
+            ),
+            None => self.instructions.clone(),
+        }
     }
 }
 
@@ -154,36 +176,75 @@ pub fn slug(name: &str) -> String {
     out.trim_matches('-').chars().take(48).collect()
 }
 
-fn parse_skill(id: &str, text: &str, builtin: bool) -> Option<Skill> {
-    let rest = text.strip_prefix("---")?;
-    let (front, body) = rest.split_once("\n---")?;
-    let (mut name, mut description, mut triggers, mut activation) = (id.to_string(), String::new(), Vec::new(), None);
+fn skill_parts(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start_matches('\u{feff}');
+    let (first, rest) = text.split_once('\n')?;
+    if first.trim() != "---" { return None; }
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end() == "---" { return Some((&rest[..offset], &rest[offset + line.len()..])); }
+        offset += line.len();
+    }
+    None
+}
+
+fn skill_metadata(front: &str) -> HashMap<String, String> {
+    let mut values: HashMap<String, String> = HashMap::new();
+    let mut current = None;
     for line in front.lines() {
-        let Some((key, value)) = line.split_once(':') else { continue };
-        let value = value.trim().trim_matches('"').to_string();
-        match key.trim() {
-            "name" => name = value,
-            "description" => description = value,
+        if line.trim().is_empty() || line.trim_start().starts_with('#') { continue; }
+        if line.starts_with([' ', '\t']) {
+            if let Some(value) = current.as_ref().and_then(|key| values.get_mut(key)) {
+                if !value.is_empty() { value.push(' '); }
+                value.push_str(line.trim());
+            }
+            continue;
+        }
+        let Some((key, raw)) = line.split_once(':') else { current = None; continue; };
+        let raw = raw.trim();
+        let value = if matches!(raw, ">" | "|" | ">-" | "|-") { String::new() }
+            else { serde_json::from_str::<String>(raw).unwrap_or_else(|_| raw.trim_matches('\'').to_string()) };
+        let key = key.trim().to_string();
+        values.insert(key.clone(), value);
+        current = Some(key);
+    }
+    values
+}
+
+fn parse_skill(id: &str, text: &str, builtin: bool) -> Option<Skill> {
+    let (front, body) = skill_parts(text)?;
+    let (mut name, mut description, mut triggers, mut activation) = (id.to_string(), String::new(), Vec::new(), None);
+    let metadata = skill_metadata(front);
+    for (key, value) in &metadata {
+        match key.as_str() {
+            "name" => name = value.clone(),
+            "description" => description = value.clone(),
             "triggers" => {
                 triggers = value.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
             }
-            "activation" => activation = Some(value),
+            "activation" => activation = Some(value.clone()),
             _ => {}
         }
+    }
+    let mut mode = activation.filter(|m| valid_mode(m)).unwrap_or_else(|| "auto".into());
+    if mode != "off" && metadata.get("disable-model-invocation")
+        .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "true" | "yes" | "1")) {
+        mode = "manual".into();
     }
     Some(Skill {
         id: id.to_string(),
         name,
         description,
         triggers,
-        mode: activation.filter(|m| valid_mode(m)).unwrap_or_else(|| "auto".into()),
+        mode,
         builtin,
         instructions: body.trim().to_string(),
+        directory: None,
     })
 }
 
 pub fn valid_mode(mode: &str) -> bool {
-    matches!(mode, "always-on" | "auto" | "off")
+    matches!(mode, "always-on" | "auto" | "manual" | "off")
 }
 
 fn one_line(s: &str) -> String {
@@ -192,7 +253,43 @@ fn one_line(s: &str) -> String {
 
 impl Store {
     pub fn new(dir: &Path) -> Store {
-        Store { dir: dir.to_path_buf() }
+        Store { dir: dir.to_path_buf(), memory: Arc::default() }
+    }
+
+    pub fn memory_directory(&self) -> Result<PathBuf, String> {
+        let directory = self.load_config()?.memory_directory.unwrap_or_else(|| PathBuf::from("memory"));
+        Ok(self.dir.join(directory))
+    }
+
+    pub fn memory_tool(&self, name: &str, args: &Value) -> Result<Value, String> {
+        let config = self.load_config()?;
+        let directory = self.dir.join(config.memory_directory.as_deref().unwrap_or(Path::new("memory")));
+        self.memory.execute_configured(&directory, config.memory_mcp.as_ref(), name, args)
+    }
+
+    /// Cached memory connection state; never starts a service or performs network I/O.
+    pub fn memory_status(&self) -> Value {
+        match self.load_config() {
+            Ok(config) => {
+                let directory = self.dir.join(config.memory_directory.as_deref().unwrap_or(Path::new("memory")));
+                self.memory.status(&directory, config.memory_mcp.as_ref())
+            }
+
+            Err(error) => json!({"url":null,"status":"error","error":error,"ui_url":null,"managed":false}),
+        }
+    }
+
+    pub fn memory_reconnect(&self) {
+        self.memory.reconnect();
+        if let Ok(config) = self.load_config() {
+            let directory = self.dir.join(config.memory_directory.as_deref().unwrap_or(Path::new("memory")));
+            self.memory.probe(directory, config.memory_mcp);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn memory_wait_for_probes(&self) {
+        self.memory.wait_for_probes();
     }
 
     // ---- settings -------------------------------------------------------
@@ -295,7 +392,8 @@ impl Store {
                 if text.len() > MAX_SKILL_BYTES {
                     continue;
                 }
-                if let Some(skill) = parse_skill(&id, &text, false) {
+                if let Some(mut skill) = parse_skill(&id, &text, false) {
+                    skill.directory = Some(entry.path());
                     match all.iter().position(|s| s.id == id) {
                         Some(i) => all[i] = skill,
                         None => all.push(skill),
@@ -337,15 +435,32 @@ impl Store {
             return Err("instructions are too long".into());
         }
         let mode = if valid_mode(mode) { mode } else { "auto" };
+        let dir = self.skills_dir().join(id);
+        let previous = fs::read_to_string(dir.join("SKILL.md")).unwrap_or_default();
+        let mut extra = String::new();
+        let mut keep = true;
+        if let Some((front, _)) = skill_parts(&previous) {
+            for line in front.lines() {
+                if !line.starts_with([' ', '\t']) && !line.trim_start().starts_with('#') {
+                    if let Some((key, _)) = line.split_once(':') {
+                        keep = !matches!(key.trim(), "name" | "description" | "triggers" | "activation" | "disable-model-invocation");
+                    }
+                }
+                if keep { extra.push_str(line); extra.push('\n'); }
+            }
+        }
+        let quote = |value: &str| serde_json::to_string(&one_line(value)).map_err(|e| e.to_string());
         let text = format!(
-            "---\nname: {}\ndescription: {}\ntriggers: {}\nactivation: {}\n---\n{}\n",
-            one_line(name),
-            one_line(description),
-            triggers.iter().map(|t| one_line(t)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", "),
+            "---\nname: {}\ndescription: {}\ntriggers: {}\nactivation: {}\n{}{}---\n{}\n",
+            quote(name)?,
+            quote(description)?,
+            quote(&triggers.iter().map(|t| one_line(t)).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", "))?,
             mode,
+            if mode == "manual" { "disable-model-invocation: true\n" } else { "" },
+            extra,
             instructions.trim()
         );
-        let dir = self.skills_dir().join(id);
+        if text.len() > MAX_SKILL_BYTES { return Err("skill is too large".into()); }
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         fs::write(dir.join("SKILL.md"), text).map_err(|e| e.to_string())?;
         self.skill(id).ok_or_else(|| "skill was not saved".into())
@@ -366,6 +481,11 @@ impl Store {
 
     fn conv_dir(&self) -> PathBuf {
         self.dir.join("conversations")
+    }
+
+    pub(super) fn agent_session_path(&self, id: &str) -> Result<PathBuf, String> {
+        if !valid_id(id) { return Err("bad conversation id".into()); }
+        Ok(self.dir.join("agent-sessions").join(format!("{id}.json")))
     }
 
     pub fn save_conversation(&self, id: &str, doc: &Value) -> Result<(), String> {
@@ -392,7 +512,8 @@ impl Store {
         if !valid_id(id) {
             return Err("bad conversation id".into());
         }
-        fs::remove_file(self.conv_dir().join(format!("{id}.json"))).map_err(|e| e.to_string())
+        fs::remove_file(self.conv_dir().join(format!("{id}.json"))).map_err(|e| e.to_string())?;
+        super::continuation::delete(self, id)
     }
 
     /// Newest first: `{id, title, updated, count}` per conversation, optionally filtered by text.
@@ -461,5 +582,29 @@ mod tests {
         store.delete_conversation("c1").unwrap();
         assert!(store.load_conversation("c1").is_err());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn skill_package_metadata_and_resources_survive_ui_edits() {
+        let dir = temp("package-metadata");
+        let store = Store::new(&dir);
+        let package = dir.join("skills").join("review");
+        fs::create_dir_all(package.join("references")).unwrap();
+        fs::write(package.join("references").join("checklist.md"), "Keep this resource.").unwrap();
+        fs::write(package.join("SKILL.md"), "---\r\nname: review\r\ndescription: >\r\n  Review documents\r\n  against the checklist.\r\nlicense: MIT\r\nmetadata:\r\n  owner: examples\r\ndisable-model-invocation: true\r\n---\r\nRead references\\checklist.md.").unwrap();
+        let skill = store.skill("review").unwrap();
+        assert_eq!(skill.description, "Review documents against the checklist.");
+        assert_eq!(skill.mode, "manual");
+        assert_eq!(skill.directory.as_ref(), Some(&package));
+        assert!(skill.prompt().contains("skill_resource"));
+        store.save_skill("review", "Review: \"documents\"", "A description: with punctuation", &[], "manual", "Updated instructions.").unwrap();
+        let saved = fs::read_to_string(package.join("SKILL.md")).unwrap();
+        assert!(saved.contains("license: MIT\nmetadata:\n  owner: examples\n"));
+        assert_eq!(store.skill("review").unwrap().name, "Review: \"documents\"");
+        assert_eq!(store.skill("review").unwrap().mode, "manual");
+        store.save_skill("review", "Review", "description", &[], "auto", "Instructions.").unwrap();
+        assert_eq!(store.skill("review").unwrap().mode, "auto");
+        assert_eq!(fs::read_to_string(package.join("references").join("checklist.md")).unwrap(), "Keep this resource.");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

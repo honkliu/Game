@@ -17,20 +17,32 @@ use ai_utility::prompt::{self, PromptInput};
 use ai_utility::provider::{CompletionRequest, Mode, PromptBlock, DEFAULT_COMPLETION_TOKEN_BUDGET};
 use ai_utility::shell::ShellLink;
 
-pub const BLOCK_0: &str = "Returns are accepted within 30 days of delivery. Refunds go to the original payment method.";
+pub const BLOCK_0: &str =
+    "Returns are accepted within 30 days of delivery. Refunds go to the original payment method.";
 pub const BLOCK_1: &str = "Shipping is free on orders over $50. Express shipping takes two days.";
 pub const QUESTION: &str = "How many days do I have for returns?";
 
 pub fn page_blocks() -> Vec<PageBlock> {
     vec![
-        PageBlock { block_id: "b0".into(), text: BLOCK_0.into() },
-        PageBlock { block_id: "b1".into(), text: BLOCK_1.into() },
+        PageBlock {
+            block_id: "b0".into(),
+            text: BLOCK_0.into(),
+        },
+        PageBlock {
+            block_id: "b1".into(),
+            text: BLOCK_1.into(),
+        },
     ]
 }
 
 pub fn completion_request(question: &str) -> CompletionRequest {
-    let blocks: Vec<PromptBlock> =
-        page_blocks().into_iter().map(|b| PromptBlock { id: b.block_id, text: b.text }).collect();
+    let blocks: Vec<PromptBlock> = page_blocks()
+        .into_iter()
+        .map(|b| PromptBlock {
+            id: b.block_id,
+            text: b.text,
+        })
+        .collect();
     let messages = prompt::build(&PromptInput {
         task: TaskId(1),
         history: &[],
@@ -133,7 +145,11 @@ fn handle(mut stream: TcpStream, script: Script, captured: Arc<Mutex<Vec<Capture
     if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
         return;
     }
-    let path = request_line.split_whitespace().nth(1).unwrap_or("").to_string();
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .to_string();
     let (mut length, mut authorization) = (0usize, None);
     loop {
         let mut line = String::new();
@@ -162,8 +178,15 @@ fn handle(mut stream: TcpStream, script: Script, captured: Arc<Mutex<Vec<Capture
         body: serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null),
     });
     let reason = if script.status == 200 { "OK" } else { "ERR" };
-    let content_type = if script.status == 200 { "text/event-stream" } else { "application/json" };
-    let head = format!("HTTP/1.1 {} {reason}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n", script.status);
+    let content_type = if script.status == 200 {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
+    let head = format!(
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {content_type}\r\nConnection: close\r\n\r\n",
+        script.status
+    );
     if stream.write_all(head.as_bytes()).is_err() {
         return;
     }
@@ -173,7 +196,9 @@ fn handle(mut stream: TcpStream, script: Script, captured: Arc<Mutex<Vec<Capture
     }
     for step in script.steps {
         let ok = match step {
-            Step::Data(data) => stream.write_all(format!("data: {data}\n\n").as_bytes()).is_ok(),
+            Step::Data(data) => stream
+                .write_all(format!("data: {data}\n\n").as_bytes())
+                .is_ok(),
             Step::Raw(raw) => stream.write_all(raw.as_bytes()).is_ok(),
             Step::Sleep(ms) => {
                 thread::sleep(Duration::from_millis(ms));
@@ -189,17 +214,34 @@ fn handle(mut stream: TcpStream, script: Script, captured: Arc<Mutex<Vec<Capture
 impl FakeServer {
     /// Serves `script` to every connection until the process exits.
     pub fn start(script: Script) -> FakeServer {
+        Self::scripted(move || script.clone())
+    }
+
+    pub fn sequence(scripts: Vec<Script>) -> FakeServer {
+        let mut scripts = scripts.into_iter();
+        Self::scripted(move || {
+            scripts.next().unwrap_or(Script {
+                status: 500,
+                steps: vec![],
+            })
+        })
+    }
+
+    fn scripted(mut next: impl FnMut() -> Script + Send + 'static) -> FakeServer {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let captured = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&captured);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (script, sink) = (script.clone(), Arc::clone(&sink));
+                let (script, sink) = (next(), Arc::clone(&sink));
                 thread::spawn(move || handle(stream, script, sink));
             }
         });
-        FakeServer { base_url: format!("http://127.0.0.1:{port}/v1"), captured }
+        FakeServer {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            captured,
+        }
     }
 
     pub fn requests(&self) -> Vec<Captured> {
@@ -207,7 +249,9 @@ impl FakeServer {
     }
 }
 
-type CallHandler = dyn Fn(&str, &serde_json::Value, &TaskControl) -> Result<ResponsePayload, Failure> + Send + Sync;
+type CallHandler = dyn Fn(&str, &serde_json::Value, &TaskControl) -> Result<ResponsePayload, Failure>
+    + Send
+    + Sync;
 
 /// An in-memory shell: records notifications and calls, answers calls with a closure.
 pub struct FakeShell {
@@ -218,9 +262,16 @@ pub struct FakeShell {
 
 impl FakeShell {
     pub fn new(
-        handler: impl Fn(&str, &serde_json::Value, &TaskControl) -> Result<ResponsePayload, Failure> + Send + Sync + 'static,
+        handler: impl Fn(&str, &serde_json::Value, &TaskControl) -> Result<ResponsePayload, Failure>
+            + Send
+            + Sync
+            + 'static,
     ) -> FakeShell {
-        FakeShell { notifications: Mutex::new(Vec::new()), calls: Mutex::new(Vec::new()), handler: Box::new(handler) }
+        FakeShell {
+            notifications: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            handler: Box::new(handler),
+        }
     }
 
     pub fn finishes(&self) -> Vec<serde_json::Value> {
@@ -244,25 +295,52 @@ impl FakeShell {
     }
 
     pub fn called(&self, method: &str) -> usize {
-        self.calls.lock().unwrap().iter().filter(|(m, _)| *m == method).count()
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| *m == method)
+            .count()
     }
 
     pub fn action_calls(&self) -> Vec<serde_json::Value> {
-        self.calls.lock().unwrap().iter().filter_map(|(_, p)| p.get("_task").cloned()).collect()
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(_, p)| p.get("_task").cloned())
+            .collect()
     }
 
     pub fn calls_of(&self, method: &str) -> Vec<serde_json::Value> {
-        self.calls.lock().unwrap().iter().filter(|(m, _)| *m == method).map(|(_, p)| p.clone()).collect()
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| *m == method)
+            .map(|(_, p)| p.clone())
+            .collect()
     }
 }
 
 impl ShellLink for FakeShell {
     fn notify(&self, method: Method, params: &serde_json::Value) {
-        self.notifications.lock().unwrap().push((method, params.clone()));
+        self.notifications
+            .lock()
+            .unwrap()
+            .push((method, params.clone()));
     }
 
-    fn call(&self, method: &str, params: &serde_json::Value, control: &TaskControl) -> Result<ResponsePayload, Failure> {
-        self.calls.lock().unwrap().push((method.to_string(), params.clone()));
+    fn call(
+        &self,
+        method: &str,
+        params: &serde_json::Value,
+        control: &TaskControl,
+    ) -> Result<ResponsePayload, Failure> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((method.to_string(), params.clone()));
         if let Some(failure) = control.failure() {
             return Err(failure);
         }

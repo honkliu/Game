@@ -85,6 +85,7 @@ export const busy = computed(() => turns.value.some((t) => (t.kind === 'agent' ?
 
 let loadedSkills: string[] = [];
 let convId: string | null = null;
+let conversationEpoch = 0;
 let seq = 0;
 const nextId = () => ++seq;
 let sessionSeq = 0;
@@ -94,19 +95,24 @@ function observeSessionEvent(payload: { state_seq?: number }) {
 }
 
 export async function syncSession() {
+  const epoch = conversationEpoch;
   try {
-    const snapshot = await native.invoke<{ sequence: number; turns: Turn[] }>('shell_ai', { operation: 'session_get' });
-    if (snapshot.sequence < sessionSeq) return;
+    const snapshot = await native.invoke<{ sequence: number; turns: Turn[]; conversation_id?: string | null }>('shell_ai', { operation: 'session_get' });
+    if (epoch !== conversationEpoch || snapshot.sequence < sessionSeq) return;
     sessionSeq = snapshot.sequence;
+    if (snapshot.conversation_id) convId = snapshot.conversation_id;
     const previous = turns.value;
+    const matched = new Set<number>();
     const restored = snapshot.turns.map((turn) => {
-      const old = previous.find((t) => t.kind === turn.kind && (
-        t.kind === 'agent' && turn.kind === 'agent' ? t.runId === turn.runId && t.runId !== 0 :
+      const old = previous.find((t) => !matched.has(t.id) && t.kind === turn.kind && (
+        t.kind === 'agent' && turn.kind === 'agent' ? (t.runId === turn.runId && t.runId !== 0)
+          || (!t.runId && t.status === 'running' && t.question === turn.question) :
           t.kind === 'ask' && turn.kind === 'ask' && t.turnId === turn.turnId
       ));
+      if (old) matched.add(old.id);
       return { ...turn, id: old?.id ?? nextId() };
     });
-    const saved = previous.filter((t) => t.kind === 'agent' && !t.runId && t.status !== 'running');
+    const saved = previous.filter((t) => t.kind === 'agent' && !t.runId && !matched.has(t.id));
     turns.value = [...saved, ...restored].slice(-MAX_TURNS);
     if (!busy.value) setStatus('');
   } catch {
@@ -268,7 +274,9 @@ async function sendAgent(content: string) {
   pushTurn(turn);
   setStatus('Starting…');
   try {
+    if (!await autosave()) throw new Error(status.value.text || 'Save the conversation before starting the agent.');
     const r = await native.invoke<{ run_id: number }>('shell_agent', { operation: 'run',
+      conversation_id: convId,
       messages: toMessages(turns.value).map((m) => ({ role: m.role, content: m.content })),
       loaded_skills: loadedSkills,
       model: model.value || undefined,
@@ -350,19 +358,22 @@ function titleOf(): string {
   return first ? first.content.replace(/\s+/g, ' ').slice(0, 60) : 'Conversation';
 }
 
-async function autosave() {
+async function autosave(): Promise<boolean> {
   const list = messages();
-  if (!list.length) return;
-  if (!convId) convId = 'c' + Date.now().toString(36);
+  if (!list.length) return true;
+  if (!convId) convId = 'c' + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
   try {
     await call('shell_conversation', 'save', { id: convId, doc: { title: titleOf(), updated: Date.now(), messages: list, loaded_skills: loadedSkills } });
+    return true;
   } catch (e) {
     setStatus('Could not save this conversation: ' + errText(e), 'warn');
+    return false;
   }
 }
 
 export function newChat() {
   if (busy.value) return;
+  conversationEpoch++;
   batch(() => {
     turns.value = [];
     candidates.value = [];
@@ -380,14 +391,20 @@ export async function listConversations(query: string): Promise<ConversationRow[
 }
 
 export async function deleteConversation(id: string) {
+  if (id === convId && busy.value) throw new Error('Stop the current task before deleting this conversation.');
   await call('shell_conversation', 'delete', { id });
+  if (id === convId) newChat();
 }
 
 export async function openConversation(id: string) {
   if (busy.value) return;
+  const epoch = ++conversationEpoch;
   try {
     const doc = await call<{ messages?: never[]; loaded_skills?: string[] }>('shell_conversation', 'load', { id });
+    if (epoch !== conversationEpoch) return;
     await native.invoke('shell_ai', { operation: 'history_clear' });
+    if (epoch !== conversationEpoch) return;
+    conversationEpoch++;
     turns.value = fromMessages(Array.isArray(doc.messages) ? doc.messages : [], nextId);
     loadedSkills = Array.isArray(doc.loaded_skills) ? doc.loaded_skills : [];
     convId = id;
@@ -460,6 +477,7 @@ export function startStore() {
     }
     const running = turns.value.find((t) => t.kind === 'agent' && t.status === 'running' && (!t.runId || t.runId === ev.run_id));
     if (!running) return;
+    if (ev.conversation_id) convId = ev.conversation_id;
     updateTurn(running.id, (t) => (t.kind === 'agent' ? reduceAgent(t, ev) : t));
     const line = agentStatusLine(ev);
     if (line) setStatus(line, ev.type === 'approval' ? 'warn' : undefined);

@@ -3,9 +3,10 @@
 
 use std::sync::Mutex;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::{tool_config, web, Env};
+use super::{package, tool_config, web, Env};
 use crate::control::lock;
 
 /// Results longer than this are stored; the model gets a preview and drills in.
@@ -53,7 +54,7 @@ impl ToolDef {
     }
 }
 
-fn def(name: &str, description: &str, properties: Value, required: &[&str], kind: Kind, write: bool) -> ToolDef {
+pub(super) fn def(name: &str, description: &str, properties: Value, required: &[&str], kind: Kind, write: bool) -> ToolDef {
     ToolDef {
         id: name.into(),
         name: name.into(),
@@ -65,12 +66,13 @@ fn def(name: &str, description: &str, properties: Value, required: &[&str], kind
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Stash {
     items: Vec<(String, StoredResult)>,
     counter: u32,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct StoredResult {
     raw: String,
     text: String,
@@ -134,6 +136,11 @@ pub fn builtins() -> Vec<ToolDef> {
         json!({"skill_id":{"type":"string"}}), &["skill_id"], l.clone(), false,
     ));
     tools.push(def(
+        "skill_resource", "List or read files inside a skill package, including references, scripts and assets. Paths are relative to the skill directory. Text reads use Unicode character offsets; binary assets return a path for existing file tools. Never executes scripts.",
+        json!({"skill_id":{"type":"string"},"operation":{"type":"string","enum":["list","read"]},"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":65536}}),
+        &["skill_id"], l.clone(), false,
+    ));
+    tools.push(def(
         "read_result", "Read part of a stored result's text (not JSON-escaped), using Unicode character offsets. format: json returns the original structured result instead.",
         json!({"result_id":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":65536},"format":{"type":"string","enum":["text","json"]}}),
         &["result_id"], l.clone(), false,
@@ -143,6 +150,7 @@ pub fn builtins() -> Vec<ToolDef> {
         json!({"result_id":{"type":"string"},"pattern":{"type":"string"}}),
         &["result_id","pattern"], l, false,
     ));
+    tools.extend(super::memory::definitions());
     tools
 }
 
@@ -156,7 +164,7 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).ok_or_else(|| format!("`{key}` is required"))
 }
 
-fn read_result(stash: &Mutex<Stash>, args: &Value) -> Result<Value, String> {
+pub(super) fn read_result(stash: &Mutex<Stash>, args: &Value) -> Result<Value, String> {
     let id = str_arg(args, "result_id")?;
     let stash = lock(stash);
     let result = stash.get(id).ok_or("no such result_id")?;
@@ -223,10 +231,12 @@ pub fn run_local(env: &Env, name: &str, args: &Value, stash: &Mutex<Stash>, load
             let mut loaded = lock(loaded);
             loaded.retain(|i| *i != skill.id);
             loaded.push(skill.id.clone());
-            Ok(Value::String(format!("# Skill: {}\n{}", skill.name, skill.instructions)))
+            Ok(Value::String(format!("# Skill: {}\n{}", skill.name, skill.prompt())))
         }
+        "skill_resource" => package::resource(env.store, args),
         "read_result" => read_result(stash, args),
         "grep_result" => grep_result(stash, args),
+        "memory_put" | "memory_get" | "memory_search" | "memory_read" | "memory_history" | "memory_delete" | "memory_info" => env.store.memory_tool(name, args),
         other => Err(format!("no local tool `{other}`")),
     }
 }

@@ -2,6 +2,7 @@
 //! Drives the real `ai-utility` binary over stdio as a fake shell would.
 
 mod common;
+mod memory_service;
 
 mod tabs { pub use ai_platform_contract::identity::TabId; }
 #[cfg_attr(windows, path = r"..\..\shell\src\ipc.rs")]
@@ -36,6 +37,8 @@ use api_server::{ApiRequest, ApiServer};
 const URL: &str = "https://shop.example/returns";
 
 struct Shell {
+    profile: PathBuf,
+    _memory: memory_service::MemoryService,
     api: ApiServer,
     api_requests: Receiver<ApiRequest>,
     child: Child,
@@ -52,7 +55,9 @@ struct Shell {
 
 impl Shell {
     fn start(config: Option<Value>, name: &str) -> Shell {
-        let path: PathBuf = [env!("CARGO_TARGET_TMPDIR"), &format!("{name}.ai.json")].iter().collect();
+        let directory = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("ai.json");
         match config {
             Some(config) => std::fs::write(&path, config.to_string()).unwrap(),
             None => {
@@ -63,6 +68,7 @@ impl Shell {
         let api = ApiServer::start(path.parent().unwrap().join(format!("{name}-mcp")).as_path(), move |request| {
             api_send.send(request).map_err(|_| "closed".into())
         }).unwrap();
+        let memory = memory_service::MemoryService::start(&directory.join("memory"));
         let mut child = Command::new(env!("CARGO_BIN_EXE_ai-utility"))
             .env("AI_BROWSER_CONFIG", &path)
             .stdin(Stdio::piped())
@@ -94,7 +100,7 @@ impl Shell {
         let document = registry.on_document_committed(tab, 0, None, URL).unwrap();
         let scope = RequestScope { profile_id: profile, workspace_id: workspace };
         let version = registry.next_snapshot_version(document.document_token(), &scope).unwrap();
-        Shell { api, api_requests, child, stdin, rx, stderr, next_id: 100, registry, scope, document, version, tab }
+        Shell { profile:directory, _memory:memory, api, api_requests, child, stdin, rx, stderr, next_id: 100, registry, scope, document, version, tab }
     }
 
     fn send(&mut self, frame: &Frame) {
@@ -287,9 +293,33 @@ fn ask_over_stdio_finishes_exactly_once_with_verifiable_citations() {
     assert_eq!(events.first().map(String::as_str), Some("stage"));
     assert!(events.iter().any(|e| e == "routed") && events.iter().any(|e| e == "delta"));
 
+    let records = std::fs::read_to_string(shell.profile.join("memory").join("records.jsonl")).unwrap();
+    let events: Vec<Value> = records.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(events.len(), 1, "ordinary chat must archive without a model memory tool call");
+    let turn = &events[0]["item"]["value"];
+    assert_eq!(turn["question"], QUESTION);
+    assert_eq!(turn["answer"], answer.answer);
+    assert_eq!(turn["mode"], "answer");
+    assert_eq!(turn["tools"][0]["name"], "shell_page_snapshot");
+    assert_eq!(turn["page"]["url"], URL);
+
     let stderr = shell.shutdown();
     assert!(stderr.contains("event=task.finish") && stderr.contains("provider=extractive"));
     assert!(!stderr.contains("Returns are accepted") && !stderr.contains("days do I have"), "audit must be content-free");
+}
+
+#[test]
+fn ordinary_chat_succeeds_when_memory_capture_is_unavailable() {
+    let mut shell = Shell::start(None, "memory-failure");
+    std::fs::write(shell.profile.join("blocked"), "not a directory").unwrap();
+    std::fs::write(shell.profile.join("agent.json"), json!({"memory_directory":"blocked"}).to_string()).unwrap();
+    let (_, params) = shell.new_task(QUESTION, TaskOptions::default());
+    let id = shell.request(Method::CompleteModel, &params);
+    shell.response_to(id);
+    let (_, finishes) = shell.run_until_finish(|shell, request| shell.answer_snapshot(request));
+    assert_eq!(finishes.len(), 1);
+    assert!(matches!(&finishes[0], TaskOutcome::Answered(_)), "{finishes:?}");
+    assert!(shell.shutdown().contains("event=memory.archive_failed"));
 }
 
 #[test]

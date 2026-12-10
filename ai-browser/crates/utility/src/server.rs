@@ -138,7 +138,8 @@ fn handle_complete(shared: &Arc<Shared>, workers: &mut Vec<JoinHandle<()>>, id: 
 
     let worker_shared = Arc::clone(shared);
     let spawned = std::thread::Builder::new().name(format!("task-{}", view.task.0)).spawn(move || {
-        let env = TaskEnv { shell: &*worker_shared, tabs: &worker_shared.tabs, credentials: &worker_shared.credentials };
+        let recorder = agent::history::TaskRecorder::new(&*worker_shared, &worker_shared.agent_store, &view.question);
+        let env = TaskEnv { shell: &recorder, tabs: &worker_shared.tabs, credentials: &worker_shared.credentials };
         task::run(&env, &view, &control, &config, config_failure);
         lock(&worker_shared.tasks).remove(&view.task.0);
     });
@@ -314,6 +315,13 @@ pub fn run(input: impl BufRead, output: Box<dyn Write + Send>, config_path: &Pat
 
 pub fn run_with_credentials(input: impl BufRead, output: Box<dyn Write + Send>, config_path: &Path,
     credentials: HashMap<String, String>) -> std::io::Result<()> {
+    let agent_store = agent::store::Store::new(config_path.parent().unwrap_or(Path::new(".")));
+    let memory_store = agent_store.clone();
+    std::thread::spawn(move || {
+        if memory_store.memory_tool("memory_info", &serde_json::json!({})).is_err() {
+            audit::line("memory.open_failed", None, &[]);
+        }
+    });
     let shared = Arc::new(Shared {
         credentials,
         out: Mutex::new(output),
@@ -321,7 +329,7 @@ pub fn run_with_credentials(input: impl BufRead, output: Box<dyn Write + Send>, 
         tasks: Mutex::new(HashMap::new()),
         tabs: Tabs::default(),
         config_path: config_path.to_path_buf(),
-        agent_store: agent::store::Store::new(config_path.parent().unwrap_or(Path::new("."))),
+        agent_store,
         hub: agent::mcp::Hub::default(),
         approvals: agent::Approvals::default(),
         agent_runs: Mutex::new(HashMap::new()),

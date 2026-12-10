@@ -47,6 +47,7 @@ try {
         $config.identifier = $id
         $config.'out-dir' = $root
         $config.icons = @($config.icons | ForEach-Object { Join-Path $shell $_ })
+        $config.resources = @($config.resources | ForEach-Object { @{ src = Join-Path $shell $_.src; target = $_.target } })
         $config.nsis.'installer-icon' = Join-Path $shell $config.nsis.'installer-icon'
         $config.macos.'info-plist-path' = Join-Path $shell $config.macos.'info-plist-path'
         $config | Add-Member -NotePropertyName version -NotePropertyValue $package.version
@@ -67,7 +68,7 @@ try {
     Run-Setup $setup $arguments
     Assert (Test-Path -LiteralPath $registry) 'Uninstall registration is missing.'
     Assert ((Get-ItemPropertyValue -LiteralPath $registry -Name InstallLocation).Trim('"').TrimEnd('\') -eq $install) 'Setup did not use the default Program Files directory.'
-    $files = @('river_browser.exe', 'uninstall.exe')
+    $files = @('river_browser.exe', 'uninstall.exe', 'shennong\shennong.exe', 'shennong\web\index.html')
     foreach ($name in $files) {
         Assert (Test-Path -LiteralPath (Join-Path $install $name)) "Missing installed file: $name"
     }

@@ -20,20 +20,26 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: ai-browser
+        working-directory: Game/ai-browser
         shell: pwsh
     env:
       CARGO_INCREMENTAL: '0'
       MACOSX_DEPLOYMENT_TARGET: '14.0'
     steps:
       - uses: actions/checkout@v6
+        with:
+          path: Game
+      - uses: actions/checkout@v6
+        with:
+          repository: honkliu/MoonShot
+          path: MoonShot
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
           cache: npm
           cache-dependency-path: |
-            ai-browser/ui/package-lock.json
-            ai-browser/e2e/package-lock.json
+            Game/ai-browser/ui/package-lock.json
+            Game/ai-browser/e2e/package-lock.json
       - name: Select stable Rust
         run: rustup update stable --no-self-update && rustup default stable
       - name: Install UI dependencies
@@ -42,6 +48,9 @@ jobs:
         run: npm --prefix ui run typecheck
       - name: Test UI
         run: npm --prefix ui test
+      - name: Install macOS native service dependencies
+        if: runner.os == 'macOS'
+        run: brew install cmake mimalloc icu4c snowball cpp-httplib nlohmann-json
       - name: Test Rust and native WKWebView integration
         run: cargo test --locked --workspace
       - name: Install Windows regression dependencies
@@ -50,7 +59,7 @@ jobs:
       - name: Run Windows browser regressions
         if: runner.os == 'Windows'
         env:
-          BROWSER_EXE: '${{ github.workspace }}\ai-browser\target\debug\river_browser.exe'
+          BROWSER_EXE: '${{ github.workspace }}\Game\ai-browser\target\debug\river_browser.exe'
         run: cargo build --locked -p browser && npm --prefix e2e test
       - name: Install Cargo Packager
         run: cargo install cargo-packager --locked --version 0.11.8
@@ -68,6 +77,43 @@ jobs:
         with:
           name: ai-browser-${{ runner.os }}-${{ runner.arch }}
           path: |
-            ai-browser/dist/*-setup.exe
-            ai-browser/dist/*.dmg
+            Game/ai-browser/dist/*-setup.exe
+            Game/ai-browser/dist/*.dmg
           if-no-files-found: error
+
+  utility:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: Game/ai-browser
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: Game
+      - uses: actions/checkout@v6
+        with:
+          repository: honkliu/MoonShot
+          path: MoonShot
+      - name: Select stable Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Install native service dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends g++-14 libmimalloc-dev libicu-dev libstemmer-dev libcpp-httplib-dev nlohmann-json3-dev
+          "CC=gcc-14" >> $env:GITHUB_ENV
+          "CXX=g++-14" >> $env:GITHUB_ENV
+      - name: Test native bundle staging
+        run: node --test tools/build-shennong.test.mjs
+      - name: Build utility and bundled Shennong
+        run: cargo build --locked -p ai-utility
+      - name: Test utility library and memory integration
+        run: cargo test --locked -p ai-utility --lib --test memory_history

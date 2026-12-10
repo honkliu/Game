@@ -246,7 +246,8 @@ pub fn catalog(store: &Store, hub: &Hub) -> (Vec<Value>, bool, Option<String>) {
                 match tool.id.as_str() {
                     "fetch_url" => "GET the public URL supplied in arguments; no browser cookies",
                     "fetch_skill" => "Skills in this browser profile",
-                    _ => "Stored results from this agent run",
+                    "skill_resource" => "Read-only files within a skill package",
+                    _ => "Stored results from this conversation",
                 }
                 .to_string(),
             ),

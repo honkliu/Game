@@ -47,7 +47,8 @@ pub(super) fn allowed(request: &Request) -> bool {
             | "set"
             | "profile_folder_open"
             | "river_mcp_get"
-            | "river_mcp_apply",
+            | "river_mcp_apply"
+            | "link_open",
         )
         | (
             "shell_ai",
@@ -70,6 +71,30 @@ pub(super) fn allowed(request: &Request) -> bool {
 }
 
 impl AppState {
+    pub(super) fn wv_settings_link_open(&mut self, value: &Value) -> Result<Value, String> {
+        let caller = self.wv_api_caller();
+        let source = match caller.surface {
+            Some(Surface::Settings(tab)) => Some(tab),
+            Some(_) => return Err("Settings links are available in the settings UI".into()),
+            None if caller.id == 0 => self.active,
+            None => return Err("Settings links are available in the settings UI".into()),
+        };
+        let url = operations::http_url(value["url"].as_str().ok_or("URL is required")?)?;
+        let target = source.and_then(|tab| self.tabs.get(tab)?.member_of.map(|canvas| (canvas, tab)))
+            .and_then(|(canvas, tab)| {
+                self.tabs.get_mut(canvas)?.canvas.as_mut()?.popup_target(tab)
+                    .map(|cell| (canvas, cell))
+            });
+        let tab = if let Some((canvas, cell)) = target {
+            self.wv_canvas_popup_open(canvas, cell, &url);
+            self.canvas_of(canvas).and_then(|canvas| canvas.cells[cell])
+                .ok_or("Could not open settings link in a cell")?
+        } else {
+            self.wv_tab_open(&url, source, true)
+        };
+        Ok(json!({"tab_id":tab.0,"url":url}))
+    }
+
     pub(super) fn wv_river_mcp_get(&self) -> Result<Value, String> {
         if self.wv_api_caller().surface.is_none() {
             return Err("RiverMCP settings are available in the browser UI".into());
@@ -249,6 +274,11 @@ mod tests {
                 payload: json!({ "operation": operation })
             }));
         }
+        assert!(allowed(&Request {
+            id: None,
+            cmd: "shell_settings".into(),
+            payload: json!({"operation":"link_open","url":"http://127.0.0.1:9000/ui/"})
+        }));
         assert!(allowed(&Request {
             id: None,
             cmd: "shell_agent_tool".into(),
