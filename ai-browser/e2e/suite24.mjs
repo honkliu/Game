@@ -10,9 +10,28 @@ const waitFor=async fn=>{
   throw new Error('Memory integration condition timed out');
 };
 const reserve=async()=>{const server=await listen((_q,r)=>r.end());await new Promise(resolve=>server.server.close(resolve));return server.port};
+const descriptor=app=>JSON.parse(fs.readFileSync(path.join(app.data,'memory','shennong-service.json'),'utf8'));
+const stopped=pid=>{assert(Number.isSafeInteger(pid)&&pid>0);try{process.kill(pid,0);return false}catch(error){if(error.code==='ESRCH')return true;throw error}};
+const closeWindow=async app=>{
+  await app.invoke('shell_window',{operation:'close'}).catch(()=>{});
+  await waitFor(()=>app.child.exitCode!==null||app.child.signalCode!==null);
+};
+const memoryCall=async(service,name,args)=>{
+  const headers={'Content-Type':'application/json',Accept:'application/json, text/event-stream',Authorization:`Bearer ${service.token}`};
+  const request=body=>fetch(service.url+'/memmcp',{method:'POST',headers,body:JSON.stringify(body)});
+  const initialized=await request({jsonrpc:'2.0',id:1,method:'initialize',params:{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'owner-lifetime',version:'1'}}});
+  assert.equal(initialized.status,200);
+  await initialized.json();
+  headers['Mcp-Session-Id']=initialized.headers.get('Mcp-Session-Id');
+  assert.equal((await request({jsonrpc:'2.0',method:'notifications/initialized'})).status,202);
+  const reply=await (await request({jsonrpc:'2.0',id:2,method:'tools/call',params:{name,arguments:args}})).json();
+  assert(reply.result&&!reply.result.isError,JSON.stringify(reply));
+  return reply.result.structuredContent.result;
+};
 const model=await startModel(()=>'Chat works without memory.');
 const fixture=await startFixtures();
 let app,other,settings;
+let replacement;
 let failed;
 try{
   app=await launch({modelPort:model.port,debugPort:await reserve(),captureOutput:true});
@@ -46,6 +65,7 @@ try{
       assert.equal(response.status,200,'closing another River must not stop shared memory');
     }],
     ['external memory displays the server-reported directory read-only',async()=>{
+      await app.invoke('shell_settings',{operation:'open',section:'mcp'});
       const descriptor=JSON.parse(fs.readFileSync(path.join(app.data,'memory','shennong-service.json'),'utf8'));
       await settings.getByLabel('Connect to an existing memory MCP server').check();
       await settings.getByLabel('Memory MCP URL').fill(descriptor.url+'/memmcp');
@@ -90,6 +110,40 @@ try{
         if(turn?.status==='error')throw new Error(turn.error);
         return turn?.text==='Chat works without memory.'&&turn?.status==='done';
       });
+    }],
+    ['closing the owner stops Shennong and a remaining River starts a replacement without losing memory',async()=>{
+      const ownerService=descriptor(app);
+      await memoryCall(ownerService,'memory_put',{key:'owner-lifetime',value:{text:'durable across owners'}});
+      other=await launch({modelPort:model.port,debugPort:await reserve()});
+      await other.invoke('shell_agent',{operation:'config_set',memory_directory:path.join(app.data,'memory')});
+      await waitFor(async()=>{
+        const {memory}=await other.invoke('shell_agent',{operation:'state_get'});
+        return memory?.status==='connected'&&memory.url===ownerService.url+'/memmcp';
+      });
+      await closeWindow(app);
+      await waitFor(()=>stopped(ownerService.pid));
+      await other.invoke('shell_agent_mcp',{operation:'retry',id:'river-memory'});
+      await waitFor(async()=>{
+        const {memory}=await other.invoke('shell_agent',{operation:'state_get'});
+        replacement=descriptor(app);
+        return memory?.status==='connected'&&replacement.pid!==ownerService.pid&&memory.url===replacement.url+'/memmcp';
+      });
+      assert.equal((await memoryCall(replacement,'memory_get',{key:'owner-lifetime'})).value.text,'durable across owners');
+    }],
+    ['the replacement exits with its new owning River',async()=>{
+      assert(replacement);
+      await closeWindow(other);
+      await waitFor(()=>stopped(replacement.pid));
+    }],
+    ['an abruptly terminated River also leaves no owned Shennong behind',async()=>{
+      const crashed=await launch({withProvider:false,debugPort:await reserve()});
+      try{
+        await waitFor(async()=> (await crashed.invoke('shell_agent',{operation:'state_get'})).memory?.status==='connected');
+        const service=descriptor(crashed);
+        crashed.child.kill();
+        await waitFor(()=>crashed.child.exitCode!==null||crashed.child.signalCode!==null);
+        await waitFor(()=>stopped(service.pid));
+      }finally{await crashed.close()}
     }],
   ]);
 }finally{

@@ -1409,7 +1409,7 @@ impl AppState {
         self.ai_notify(BrowserEvent::TabClosed { tab_id: id.0 });
     }
 
-    /// Browser shutdown: drop the link, which kills the utility with its job object.
+    /// Drop the engine link; owned services end with the browser process.
     pub(super) fn ai_shutdown(&mut self) {
         self.ai.link = None;
     }

@@ -689,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn crashed_service_returns_error_once_then_restarts_from_stale_descriptor_without_losing_history(
+    fn exited_service_is_restarted_before_the_next_write_without_losing_history(
     ) {
         let profile = temp();
         let _cleanup = managed_memory::tests::Cleanup(profile.clone());
@@ -707,13 +707,13 @@ mod tests {
         )
         .unwrap();
         test_stop_service(&profile);
-        assert!(memory
+        memory
             .execute(
                 &directory,
                 "memory_put",
-                &json!({"key":"not-replayed","value":{}})
+                &json!({"key":"after-restart","value":{"text":"new write"}})
             )
-            .is_err());
+            .unwrap();
         assert_eq!(
             memory
                 .execute(&directory, "memory_get", &json!({"key":"durable"}))
@@ -723,7 +723,11 @@ mod tests {
         let history = memory
             .execute(&directory, "memory_history", &json!({}))
             .unwrap();
-        assert_eq!(history.as_array().unwrap().len(), 1);
+        assert_eq!(history.as_array().unwrap().len(), 2);
+        assert_eq!(
+            memory.execute(&directory, "memory_history", &json!({"key":"after-restart"})).unwrap().as_array().unwrap().len(),
+            1
+        );
         let after: Value = serde_json::from_slice(
             &std::fs::read(directory.join("shennong-service.json")).unwrap(),
         )

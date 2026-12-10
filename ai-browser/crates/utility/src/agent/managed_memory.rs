@@ -1,9 +1,10 @@
-//! Discovery and lifetime-independent startup for the single-writer service.
+//! Discovery and owner-bound startup for the single-writer service.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -11,10 +12,15 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::super::mcp::TypedClient;
+use crate::control::lock;
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(50);
 const DESCRIPTOR: &str = "shennong-service.json";
+
+// Keep the owner-only stdin pipes open across MCP reconnects. Process exit
+// closes them even when Rust destructors do not run.
+static OWNED_SERVICES: Mutex<Vec<Child>> = Mutex::new(Vec::new());
 
 #[derive(Deserialize)]
 struct Descriptor {
@@ -347,24 +353,28 @@ fn ensure(directory: &Path) -> Result<Descriptor, String> {
         .arg(directory.join(DESCRIPTOR))
         .arg("--token")
         .arg(token()?)
-        .stdin(Stdio::null())
+        .arg("--exit-on-stdin-close")
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // Detached service must survive utility exit and never open a console.
-        command.creation_flags(0x0000_0008 | 0x0000_0200);
+        command.creation_flags(0x0800_0000);
     }
     let mut child = command
         .spawn()
         .map_err(|error| format!("start Shennong service: {error}"))?;
     #[cfg(test)]
     tests::record_child(directory, child.id());
-    // Dropping Child closes the OS handle; it does not terminate the service.
     loop {
         match discover(directory) {
-            Ok(descriptor) => return Ok(descriptor),
+            Ok(descriptor) => {
+                let mut owned = lock(&OWNED_SERVICES);
+                owned.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_))));
+                owned.push(child);
+                return Ok(descriptor);
+            }
             Err(error) => {
                 if let Some(status) = child
                     .try_wait()
@@ -389,11 +399,15 @@ pub(super) struct Service {
     client: TypedClient,
     url: String,
     ui_url: String,
+    token: String,
 }
 
 impl Service {
     pub(super) fn connect(directory: &Path) -> Result<Self, String> {
-        let descriptor = ensure(directory)?;
+        Self::from_descriptor(directory, ensure(directory)?)
+    }
+
+    fn from_descriptor(directory: &Path, descriptor: Descriptor) -> Result<Self, String> {
         let mut url = origin(&descriptor)?;
         url.set_path("/memmcp");
         let client = TypedClient::connect(url.to_string(), descriptor.token.clone())?;
@@ -406,6 +420,7 @@ impl Service {
             client,
             url: endpoint,
             ui_url: url.to_string(),
+            token: descriptor.token,
         })
     }
 
@@ -414,6 +429,12 @@ impl Service {
     }
 
     pub(super) fn call(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        let descriptor = ensure(&self.directory)?;
+        let mut endpoint = origin(&descriptor)?;
+        endpoint.set_path("/memmcp");
+        if endpoint.as_str() != self.url || descriptor.token != self.token {
+            *self = Self::from_descriptor(&self.directory, descriptor)?;
+        }
         self.client.call(name, args)
     }
 
