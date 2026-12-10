@@ -44,8 +44,36 @@ it('renders Markdown in arbitrary nested properties and arrays without known fie
   expect(view.content.querySelector('h1')?.textContent).toBe('Article');
   expect(view.content.querySelector('strong')?.textContent).toBe('Formatted');
   expect(view.content.querySelector('table td')?.textContent).toBe('Page');
-  expect([...view.content.querySelectorAll('[data-field="other"] span')].map(node => node.textContent)).toEqual(['false', 'null', '42']);
+  expect([...view.content.querySelectorAll('[data-field="other"] .structured-value')].map(node => node.textContent)).toEqual(['false', 'null', '42']);
   expect(view.content.textContent).not.toContain('Raw JSON');
+});
+
+it('opens every object, array and long value, including deeply nested and empty containers', () => {
+  const view = portal();
+  const complete = '# Complete article\n\n' + 'Long original content. '.repeat(4000);
+  view.render({ nested: [{ deeper: { article: complete, emptyObject: {}, emptyArray: [] } }] });
+  const branches = [...view.content.querySelectorAll<HTMLDetailsElement>('details.structured-branch')];
+  expect(branches).toHaveLength(7);
+  expect(branches.every(branch => branch.open)).toBe(true);
+  expect(view.content.querySelector('[data-field="article"] p')?.textContent).toBe('Long original content. '.repeat(4000));
+  expect(view.content.querySelector('[data-field="nested"]')?.parentElement?.querySelector('summary')?.textContent).toBe('nested[1 item]');
+  expect(view.content.querySelector('[data-field="emptyObject"]')?.parentElement?.querySelector('summary')?.textContent).toBe('emptyObject{0 properties}');
+  expect(view.content.querySelector('[data-field="emptyArray"]')?.parentElement?.querySelector('summary')?.textContent).toBe('emptyArray[0 items]');
+});
+
+it('keeps short values inline but gives multiline and block Markdown a separate expanded branch', () => {
+  const view = portal();
+  view.render({ short: '**Inline** text', heading: '# A heading', multiline: 'First paragraph.\n\nSecond paragraph.', empty: '', number: 7, nil: null });
+  expect(view.content.querySelector('[data-field="short"]')?.parentElement?.className).toBe('structured-leaf');
+  expect(view.content.querySelector('[data-field="short"] strong')?.textContent).toBe('Inline');
+  for (const field of ['heading', 'multiline']) {
+    expect(view.content.querySelector(`[data-field="${field}"]`)?.parentElement?.tagName).toBe('DETAILS');
+    expect(view.content.querySelector(`[data-field="${field}"]`)?.classList.contains('structured-block')).toBe(true);
+  }
+  expect(view.content.querySelector('[data-field="heading"] h1')?.textContent).toBe('A heading');
+  expect(view.content.querySelector('[data-field="empty"]')?.getAttribute('data-type')).toBe('string');
+  expect(view.content.querySelector('[data-field="number"]')?.getAttribute('data-type')).toBe('number');
+  expect(view.content.querySelector('[data-field="nil"]')?.getAttribute('data-type')).toBe('null');
 });
 
 it('renders conversation answers and tool strings the same way regardless of schema or file extension', () => {
@@ -84,7 +112,7 @@ it('sanitizes Markdown and treats property labels as text at every depth', () =>
   expect(view.content.querySelector('script,img,[onclick],[onerror]')).toBeNull();
   expect(view.content.querySelector('a[href^="javascript:"]')).toBeNull();
   expect(view.content.querySelector('strong')?.textContent).toBe('Safe');
-  expect(view.content.querySelector('dt')?.textContent).toBe('<img src=x onerror=alert(1)>');
+  expect([...view.content.querySelectorAll('.structured-key')].some(node => node.textContent === '<img src=x onerror=alert(1)>')).toBe(true);
 });
 
 it('keeps content readable without Markdown libraries', () => {

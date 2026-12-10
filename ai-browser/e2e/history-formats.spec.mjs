@@ -61,6 +61,17 @@ try{
       assert.equal(shared.searchParams.get('source'),hit.source);
       assert.equal(shared.searchParams.get('format'),'md');
     }],
+    ['every tree branch starts expanded and can be manually folded without truncating Markdown',async()=>{
+      const branches=portal.locator('details.structured-branch');
+      assert(await branches.count()>5);
+      assert.equal(await branches.evaluateAll(nodes=>nodes.every(node=>node.open)),true);
+      assert.equal(await portal.locator('[data-field="text"] p').textContent(),'Original evidence. '.repeat(200));
+      const value=portal.locator('details.structured-branch:has(> .structured-children[data-field="value"])');
+      await value.locator(':scope > summary').click();
+      assert.equal(await portal.locator('[data-field="answer"] strong').isVisible(),false);
+      await value.locator(':scope > summary').click();
+      assert.equal(await portal.locator('[data-field="answer"] strong').isVisible(),true);
+    }],
     ['JSON and MD links switch formats and reopen the same original record',async()=>{
       await portal.locator('#record-json').click();
       assert.equal(new URL(portal.url()).searchParams.get('format'),'json');
