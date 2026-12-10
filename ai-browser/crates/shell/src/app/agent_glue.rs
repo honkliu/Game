@@ -23,6 +23,9 @@ use crate::tabs::{Tab, TabId};
 /// long the shell waits for the page to answer before starting without it.
 const CONTENT_MAX_CHARS: usize = 20_000;
 const CONTENT_WAIT_MS: u64 = 4_000;
+const REMEMBER_PAGE_MAX_CHARS: u64 = 200_000;
+#[cfg(target_os = "macos")]
+const REMEMBER_PDF_TEXT: &str = "JSON.stringify(window.__pdfRememberText?.() ?? {pending:true})";
 
 /// The active page's readable content: the article or main region when there is one
 /// (otherwise the whole body), its outline, its description and the current values of
@@ -101,17 +104,34 @@ impl AppState {
         let tab = params["page"]["tab_id"].as_u64().map(TabId).filter(|id| self.tabs.get(*id).is_some_and(|t| is_readable_url(&t.url)));
         let document = tab.and_then(|tab| self.ai.identity.current(tab.0));
         self.ai.agent_jobs.insert(job, crate::ai::session::AgentJob { tab: tab.map(|tab| tab.0), document, method, params, pending, run });
+        #[cfg(target_os = "macos")]
+        let bundled_pdf = self.ai.agent_jobs[&job].params["pdf_viewer"].is_string();
         let started = tab.and_then(|id| self.live.get(&id)).map(|live| {
             let proxy = self.proxy();
-            live.read_content(CONTENT_SCRIPT, (0, 60_000), move |raw| {
+            #[cfg(target_os = "macos")]
+            if bundled_pdf {
+                return live.webview.evaluate_script_with_callback(REMEMBER_PDF_TEXT, move |raw| {
+                    let _ = proxy.send_event(AppMessage::AgentJob(job, Some(raw)));
+                }).map_err(|error| error.to_string());
+            }
+            let (script, range) = if matches!(pending, Pending::RememberPage(_)) {
+                (format!("{}(0,{REMEMBER_PAGE_MAX_CHARS},true)", include_str!("../ai/page_context.js")),
+                    (0, REMEMBER_PAGE_MAX_CHARS))
+            } else {
+                (CONTENT_SCRIPT.to_string(), (0, 60_000))
+            };
+            live.read_content(&script, range, move |raw| {
                 let _ = proxy.send_event(AppMessage::AgentJob(job, Some(raw)));
             })
         });
         match started {
             Some(Ok(())) => {
                 let proxy = self.proxy();
+                let wait = CONTENT_WAIT_MS;
+                #[cfg(target_os = "macos")]
+                let wait = if bundled_pdf { 20_000 } else { wait };
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(CONTENT_WAIT_MS));
+                    std::thread::sleep(std::time::Duration::from_millis(wait));
                     let _ = proxy.send_event(AppMessage::AgentJob(job, None));
                 });
             }
@@ -120,7 +140,8 @@ impl AppState {
     }
 
     pub(super) fn agent_job_done(&mut self, job: u64, raw: Option<String>) {
-        let Some(mut job) = self.ai.agent_jobs.remove(&job) else { return };
+        let job_id = job;
+        let Some(mut job) = self.ai.agent_jobs.remove(&job_id) else { return };
         let current = job.tab.and_then(|tab| self.ai.identity.current(tab));
         let valid = current == job.document && job.tab.is_none_or(|tab| self.tabs.get(TabId(tab)).is_some());
         if let Some(run) = job.run.filter(|run| self.ai.discussions.contains_run(*run)) {
@@ -132,10 +153,44 @@ impl AppState {
         }
         let content: Option<Value> = raw
             .and_then(|r| serde_json::from_str::<String>(&r).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .filter(|v: &Value| valid && v.get("error").is_none()
+            .and_then(|s| serde_json::from_str(&s).ok());
+        #[cfg(target_os = "macos")]
+        if valid && job.params["pdf_viewer"].is_string()
+            && content.as_ref().is_some_and(|v| v["pending"] == true)
+        {
+            self.ai.agent_jobs.insert(job_id, job);
+            let proxy = self.proxy();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                let _ = proxy.send_event(AppMessage::RememberPdfPoll(job_id));
+            });
+            return;
+        }
+        let content = content.filter(|v: &Value| valid && v.get("error").is_none()
+                && (!job.params["pdf_viewer"].is_string() || v["viewer"] == job.params["pdf_viewer"])
                 && job.params["page"]["url"].as_str().is_some_and(|url| v["url"] == url
                     || crate::files::page_path(url).is_some_and(|path| crate::files::page_path(v["url"].as_str().unwrap_or("")) == Some(path))));
+        if let Pending::RememberPage(req) = job.pending {
+            let (Some(tab), Some(document), Some(url)) = (job.tab.map(TabId), job.document, job.params["page"]["url"].as_str()) else {
+                return self.wv_reply_err(req, "Could not read page content. Wait for the page to load and try again.");
+            };
+            if !valid || !self.tabs.get(tab).is_some_and(|page| page.url == url) {
+                return self.wv_reply_err(req, "The page changed while River was reading it");
+            }
+            let original = job.params["original_pdf"] == true;
+            let content = content.unwrap_or(Value::Null);
+            if !original && content["text"].as_str().is_none_or(|text| text.trim().is_empty()) {
+                return self.wv_reply_err(req, "Could not read page content. Wait for the page to load and try again.");
+            }
+            let params = json!({
+                "op": "remember_page", "url": url,
+                "title": content["title"].as_str().or(job.params["page"]["title"].as_str()),
+                "text": content["text"], "truncated": !content["next_offset"].is_null(),
+            });
+            self.remember_with_pdf(req, tab, document, params, original);
+            return;
+        }
+
         if let (Some(content), Some(page)) = (content, job.params.get_mut("page").and_then(Value::as_object_mut)) {
             let text = content.get("text").and_then(Value::as_str).unwrap_or("");
             if !text.trim().is_empty() {
@@ -173,6 +228,63 @@ impl AppState {
                 (None, None) => {}
             }
         }
+    }
+
+    pub(super) fn remember_pdf_ready(&mut self, req: u64, mut params: Value,
+        stage: Option<(tempfile::TempDir, usize)>, error: Option<String>)
+    {
+        if let Some((stage, parts)) = stage {
+            params["pdf_capture"] = json!({"directory":stage.path().file_name().and_then(|name| name.to_str()),"parts":parts});
+            self.remember_pdf_staging.insert(req, stage);
+        }
+        params["pdf_error"] = json!(error);
+        if let Err(failure) = self.ai_request(Method::AgentControl, &params, Pending::RememberPage(req)) {
+            self.remember_pdf_staging.remove(&req);
+            self.wv_reply_err(req, failure_message(&failure));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn remember_pdf_poll(&mut self, job: u64) {
+        let Some(state) = self.ai.agent_jobs.get(&job) else { return };
+        let started = state.tab.filter(|tab| self.ai.identity.current(*tab) == state.document)
+            .and_then(|tab| self.live.get(&TabId(tab)))
+            .filter(|live| live.webview.url().ok().as_deref() == state.params["pdf_viewer"].as_str())
+            .is_some_and(|live| {
+                let proxy = self.proxy();
+                live.webview.evaluate_script_with_callback(REMEMBER_PDF_TEXT, move |raw| {
+                    let _ = proxy.send_event(AppMessage::AgentJob(job, Some(raw)));
+                }).is_ok()
+            });
+        if !started {
+            self.agent_job_done(job, None);
+        }
+    }
+
+    pub(super) fn wv_remember_page(&mut self, req: u64) -> Result<Option<Value>, String> {
+        let tab = self.wv_page_target(&json!({}))?;
+        let page = self.tabs.get(tab).ok_or("There is no active page")?;
+        let url = url::Url::parse(&page.url).map_err(|_| "There is no web page to remember")?;
+        if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+            return Err("Remember page is only available for web pages without credentials in the address".into());
+        }
+        if page.loading || self.ai.identity.current(tab.0).is_none() {
+            return Err("Wait for the page to load before saving it".into());
+        }
+        let live = self.live.get(&tab).ok_or("The page is not loaded")?;
+        #[cfg(windows)]
+        let (original, viewer) = (live.native_pdf.is_some(), None::<String>);
+        #[cfg(target_os = "macos")]
+        let (original, viewer) = {
+            let viewer = live.webview.url().ok().filter(|url| crate::pdf::source_of(url).as_deref() == Some(page.url.as_str()));
+            (viewer.is_some(), viewer)
+        };
+        let params = json!({"page":{"tab_id":tab.0, "url":page.url, "title":page.display_title()},
+            "original_pdf":original,"pdf_viewer":viewer});
+        self.ai_ensure_link().map_err(|f| failure_message(&f))?;
+        self.wv_api_defer(req);
+        self.agent_send_with_content(Method::AgentControl, params, Pending::RememberPage(req), None);
+        Ok(None)
     }
 
     /// What the agent is given about the browser right now: the active page (with the

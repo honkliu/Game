@@ -125,7 +125,7 @@ fn operation(name: &str, args: &Value, url: &url::Url) -> Result<Operation, Stri
     Ok(Operation { method: "Runtime.evaluate", params: json!({ "expression": expression, "awaitPromise": true, "returnByValue": true }), response: Response::Storage })
 }
 
-fn call(webview: &wry::WebView, method: &str, params: &Value,
+pub(super) fn call(webview: &wry::WebView, method: &str, params: &Value,
     reply: impl FnOnce(Result<String, String>) + Send + 'static) -> Result<(), String> {
     #[cfg(windows)]
     {

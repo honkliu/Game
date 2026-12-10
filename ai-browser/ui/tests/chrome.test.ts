@@ -31,10 +31,12 @@ it('native chrome sends canonical operations while retaining empty cells, monito
     id, number: i + 1, resolution: [1920, 1080], scale: 1, name: id,
   })) };
   const listeners = new Map<string, Listener>();
+  let memory: { ui_url: string } | null = null;
   const client = {
     ready: Promise.resolve(),
     invoke: vi.fn(async (cmd, payload = {}) => {
       sent.push({ id: sent.length + 1, cmd, payload });
+      if (cmd === 'shell_agent' && payload.operation === 'state_get') return { memory };
       return cmd === 'shell_window' && payload.operation === 'state_get' ? windowState : null;
     }),
     on: (event: string, listener: Listener) => { listeners.set(event, listener); return () => listeners.delete(event); },
@@ -106,12 +108,45 @@ it('native chrome sends canonical operations while retaining empty cells, monito
     expect(address.value).toBe('unfinished address');
     activateAddress(3, 'file:///Q:/papers/report%20%23%20%2B.pdf');
     expect(address.value).toBe('Q:\\papers\\report # +.pdf');
+    const remember = document.getElementById('btn-remember-page') as HTMLButtonElement;
+    expect(remember.disabled).toBe(true);
+    const browse = document.getElementById('btn-browse-memory') as HTMLButtonElement;
+    expect(browse.disabled).toBe(false);
+    expect(browse.nextElementSibling?.id).toBe('btn-export-pdf');
+    for (const url of ['http://127.0.0.1:41000/?token=local-token', 'https://memory.example.test/ui/']) {
+      memory = { ui_url: url };
+      sent.length = 0;
+      browse.click();
+      await flush();
+      expect(sent.map(({ cmd, payload }) => [cmd, payload])).toEqual([
+        ['shell_agent', { operation: 'state_get' }],
+        ['shell_tab', { operation: 'open', url }],
+      ]);
+    }
+    memory = null;
+    sent.length = 0;
+    browse.click();
+    await flush();
+    expect(sent.map(({ cmd }) => cmd)).toEqual(['shell_agent']);
+    expect(document.getElementById('toast')?.textContent).toContain('Memory UI is not available');
     address.value = 'stale native focus';
     hasFocus.mockReturnValue(false);
     activateAddress(3, 'file://server/share/folder%20name/picture.png');
     expect(address.value).toBe('\\\\server\\share\\folder name\\picture.png');
     activateAddress(4, 'https://example.test/a%20b');
     expect(address.value).toBe('https://example.test/a%20b');
+    expect(remember.nextElementSibling?.id).toBe('btn-ai');
+    expect(remember.previousElementSibling?.id).toBe('btn-export-pdf');
+    expect(remember.disabled).toBe(false);
+    sent.length = 0;
+    click('btn-remember-page');
+    expect(remember.disabled).toBe(true);
+    expect(sent.map(({ cmd, payload }) => [cmd, payload])).toEqual([
+      ['shell_ui', { operation: 'shortcut', name: 'remember_page' }],
+    ]);
+    await flush();
+    expect(remember.disabled).toBe(false);
+    expect(document.getElementById('toast')?.textContent).toBe('Page saved to River memory');
     sent.length = 0;
     listeners.get('shell.focus_changed')!({ scope: 'cycle' });
     expect(sent.map(({ cmd, payload }) => [cmd, payload])).toEqual([

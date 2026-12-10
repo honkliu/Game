@@ -125,7 +125,7 @@ fn normal_agent_use_archives_full_evidence_and_recalls_after_reopening_in_a_new_
     let reader =
         FakeShell::new(|_, _, _| panic!("recall should use local MoonShot, not the browser"));
     let provider = FakeServer::sequence(vec![
-        tool("memory_search", json!({"query":"amberheron734"})),
+        tool("memory_search", json!({"query":"release marker"})),
         tool("memory_read", json!({"locator":locator})),
         script_for("The earlier release marker was amberheron734."),
     ]);
@@ -135,7 +135,7 @@ fn normal_agent_use_archives_full_evidence_and_recalls_after_reopening_in_a_new_
             &provider,
             &reader,
             "different-chat",
-            "What was the release marker from the other chat?"
+            "Use the release marker in a short announcement."
         )["type"],
         "done"
     );

@@ -1,4 +1,4 @@
-((offset = 0, limit = 60000) => {
+((offset = 0, limit = 60000, textOnly = false) => {
   try {
     const clean = s => String(s || '').replace(/[ \t\u00a0]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
     const visible = e => {
@@ -29,10 +29,17 @@
     const articles = [...document.querySelectorAll('article,[role=document]')].filter(visible);
     const article = articles.length === 1 ? articles[0] : null;
     const main = article || [...document.querySelectorAll('main,[role=main]')].find(visible);
-    const mainText = main ? clean(/^(TEXTAREA|INPUT)$/.test(main.tagName) ? value(main) : main.innerText) : '';
+    const mainText = main ? clean(/^(TEXTAREA|INPUT)$/.test(main.tagName) ? (textOnly ? '' : value(main)) : main.innerText) : '';
     const text = article || mainText.length >= allText.length * 0.3 ? mainText : allText;
     const characters = Array.from(text);
     const end = Math.min(offset + limit, characters.length);
+    if (textOnly) {
+      return JSON.stringify({
+        title: document.title, url: location.href,
+        text: characters.slice(offset, end).join(''),
+        next_offset: end < characters.length ? end : null
+      });
+    }
     const busy = [...document.querySelectorAll('[aria-busy="true"]')].some(visible);
     const controls = [...document.querySelectorAll('input,textarea,select,button,[role=button]')]
       .filter(e => !['hidden', 'reset', 'image'].includes(e.type) && visible(e));

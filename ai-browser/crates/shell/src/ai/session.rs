@@ -151,6 +151,7 @@ pub enum Pending {
     Models,
     /// An `agent.run` acknowledgement.
     AgentRun(u64),
+    RememberPage(u64),
     /// An `agent.control` reply for an MCP request, or an internal update.
     Control(Option<u64>),
 }

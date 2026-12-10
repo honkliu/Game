@@ -489,6 +489,10 @@ impl AppState {
             }
             (Pending::AgentRun(run), ResponsePayload::Failure(f)) => self.agent_run_failed(run, &f),
             (Pending::AgentRun(_), ResponsePayload::Ok(_)) => {}
+            (Pending::RememberPage(req), payload) => {
+                self.remember_pdf_staging.remove(&req);
+                self.agent_control_reply(Some(req), payload);
+            }
             (Pending::Control(req), payload) => self.agent_control_reply(req, payload),
         }
     }
@@ -496,6 +500,16 @@ impl AppState {
     pub(super) fn ai_on_link_closed(&mut self, reason: String) {
         self.note(format!("ai utility closed: {reason}"));
         self.ai.link = None;
+        let page_saves: Vec<_> = self.ai.pending.values().copied()
+            .chain(self.ai.agent_jobs.values().map(|job| job.pending))
+            .filter_map(|pending| match pending {
+                Pending::RememberPage(req) => Some(req),
+                _ => None,
+            }).collect();
+        for req in page_saves {
+            self.wv_reply_err(req, "River stopped before confirming the page was saved");
+        }
+        self.remember_pdf_staging.clear();
         self.ai.pending.clear();
         let tasks: Vec<u64> = self.ai.tasks.keys().copied().collect();
         for task in tasks {

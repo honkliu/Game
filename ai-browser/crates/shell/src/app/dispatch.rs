@@ -365,6 +365,16 @@ impl AppState {
 
             ("shell_ui", "shortcut") => {
                 let name = p.get("name").and_then(Value::as_str).unwrap_or("");
+                if matches!(name, "remember_page" | "export_pdf") {
+                    if self.wv_api_caller().surface != Some(Surface::Shell) {
+                        return Err("This command is only available from the address bar".into());
+                    }
+                    return if name == "remember_page" {
+                        self.wv_remember_page(self.api.current)
+                    } else {
+                        self.wv_export_pdf(self.api.current)
+                    };
+                }
                 let args = p.get("args").cloned().unwrap_or(Value::Null);
                 self.wv_ui_shortcut(name, args);
                 Ok(None)

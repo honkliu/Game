@@ -90,7 +90,7 @@ impl Default for AgentConfig {
 
 #[derive(Debug, Clone)]
 pub struct Store {
-    dir: PathBuf,
+    pub(super) dir: PathBuf,
     memory: Arc<super::memory::Memory>,
 }
 
@@ -263,6 +263,10 @@ impl Store {
 
     pub fn memory_tool(&self, name: &str, args: &Value) -> Result<Value, String> {
         let config = self.load_config()?;
+        self.memory_tool_with_config(&config, name, args)
+    }
+
+    pub(super) fn memory_tool_with_config(&self, config: &AgentConfig, name: &str, args: &Value) -> Result<Value, String> {
         let directory = self.dir.join(config.memory_directory.as_deref().unwrap_or(Path::new("memory")));
         self.memory.execute_configured(&directory, config.memory_mcp.as_ref(), name, args)
     }

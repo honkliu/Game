@@ -198,6 +198,42 @@ async function buildText(gen) {
   }
 }
 
+let rememberText;
+window.__pdfRememberText = () => {
+  if (!doc) return { pending: true };
+  if (!rememberText) {
+    rememberText = { pending: true };
+    (async () => {
+      const max = 200000, pages = Math.min(doc.numPages, 2000);
+      const deadline = Date.now() + 15000;
+      let text = '', truncated = pages < doc.numPages;
+      for (let n = 1; n <= pages; n++) {
+        if (Date.now() >= deadline) { truncated = true; break; }
+        const page = await doc.getPage(n);
+        const reader = page.streamTextContent().getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            for (const item of value.items) {
+              if (item.str) text += item.str + (item.hasEOL ? '\n' : ' ');
+              if (text.length > max) break;
+            }
+            if (text.length > max || Date.now() >= deadline) { truncated = true; break; }
+          }
+        } finally {
+          await reader.cancel();
+        }
+        if (text.length > max || Date.now() >= deadline) { truncated = true; break; }
+        text += '\n';
+      }
+      rememberText = { viewer: location.href, url: source, title: document.title,
+        text: text.slice(0, max).replace(/[\uD800-\uDBFF]$/, ''), next_offset: truncated ? max : null };
+    })().catch(() => { rememberText = { error: 'Could not extract PDF text' }; });
+  }
+  return rememberText;
+};
+
 window.__pdfFind = async (query, matchCase, wholeWord, _highlightAll, index) => {
   const scan = ++findGeneration;
   const flags = ['case_sensitive', 'whole_word'];

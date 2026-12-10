@@ -87,6 +87,7 @@ httparse = "1"
 getrandom = "0.3"
 sha2 = "0.10"
 tempfile = "3"
+lopdf = { version = "0.48", default-features = false }
 socket2 = "0.6"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 # The PDF viewer fetches documents for pages (same TLS stack as the AI utility).
@@ -96,8 +97,8 @@ ureq = { version = "2.12.1", default-features = false, features = ["tls"] }
 block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSAlert", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSObject", "NSProcessInfo", "NSString"] }
-objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "WKContentWorld", "WKFrameInfo", "WKWebView"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSError", "NSGeometry", "NSObject", "NSProcessInfo", "NSString", "objc2-core-foundation"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "WKContentWorld", "WKFrameInfo", "WKPDFConfiguration", "WKWebView"] }
 
 [target.'cfg(windows)'.dependencies]
 # Shared WebView2 environment. wry's `WebContext` is a zero-sized token on

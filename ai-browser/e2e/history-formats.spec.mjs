@@ -13,7 +13,7 @@ await new Promise(resolve=>port.server.close(resolve));
 const app=await launch({withProvider:false,debugPort:port.port});
 let failed;
 try{
-  const memory=await waitFor(async()=>{
+  await waitFor(async()=>{
     const {memory}=await app.invoke('shell_agent',{operation:'state_get'});
     return memory?.status==='connected'&&memory;
   });
@@ -43,7 +43,7 @@ try{
   assert(hit,'indexed history is searchable');
   const original=await (await fetch(`${descriptor.url}/v1/documents/${hit.document_id}?source=${encodeURIComponent(hit.source)}`,{headers})).json();
   const params=new URLSearchParams({document:hit.document_id,source:hit.source,format:'md'});
-  await app.invoke('shell_tab',{operation:'open',url:memory.ui_url});
+  await app.shell.locator('#btn-browse-memory').click();
   const portal=await waitFor(()=>app.ctx.pages().find(page=>page.url().startsWith(descriptor.url+'/ui/')));
   await portal.goto(descriptor.url+'/ui/?'+params);
   await portal.locator('#record-md[aria-current="true"]').waitFor();

@@ -309,6 +309,126 @@ fn ask_over_stdio_finishes_exactly_once_with_verifiable_citations() {
 }
 
 #[test]
+fn remember_page_indexes_content_for_another_river_store() {
+    let summary = "An observatory explains the beacon.";
+    let model = FakeServer::sequence(vec![
+        script_for(summary),
+        Script { status: 503, steps: vec![] },
+    ]);
+    let mut shell = Shell::start(Some(json!({"providers":[{
+        "id":"summarizer","kind":"open_ai_compatible","enabled":true,"execution":"local",
+        "base_url":model.base_url,"models":[{"model_id":"m"}]
+    }]})), "remember-page");
+    let params = json!({
+        "op":"remember_page", "url":URL, "title":"An interesting article",
+        "text":"This article describes a quasar lighthouse.", "truncated":true,
+    });
+    let id = shell.request(Method::AgentControl, &params);
+    let (ResponsePayload::Ok(saved), _) = shell.response_to(id) else {
+        panic!("page save failed");
+    };
+    assert_eq!(saved["truncated"], true);
+    assert_eq!(saved["summarized"], true);
+    let memory = ai_utility::agent::store::Store::new(&shell.profile);
+    let hits = memory.memory_tool("memory_search", &json!({
+        "query":"quasar", "filter":{"kind":"saved_page"}
+    })).unwrap();
+    assert_eq!(hits[0]["value"]["text"], params["text"]);
+    assert_eq!(hits[0]["value"]["url"], URL);
+    let original = memory.memory_tool("memory_read", &json!({
+        "locator":saved["source"]["locator"]
+    })).unwrap();
+    assert_eq!(original["value"]["title"], params["title"]);
+    assert_eq!(original["value"]["truncated"], true);
+    assert_eq!(original["value"]["summary"], summary);
+    let summary_hits = memory.memory_tool("memory_search", &json!({
+        "query":"observatory", "filter":{"kind":"saved_page"}
+    })).unwrap();
+    assert_eq!(summary_hits[0]["key"], original["key"]);
+
+    let mut changed = params.clone();
+    changed["text"] = json!("Another account of the lighthouse.");
+    let id = shell.request(Method::AgentControl, &changed);
+    let (ResponsePayload::Ok(second), _) = shell.response_to(id) else {
+        panic!("second page save failed");
+    };
+    assert_ne!(saved["source"]["locator"], second["source"]["locator"]);
+    assert_eq!(second["summarized"], false);
+    let records = memory.memory_tool("memory_search", &json!({
+        "filter":{"kind":"saved_page", "url":URL}
+    })).unwrap();
+    let records = records.as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().any(|item| item["value"]["text"] == params["text"]));
+    assert!(records.iter().any(|item| item["value"]["text"] == changed["text"]));
+
+    let id = shell.request(Method::AgentControl, &json!({
+        "op":"remember_page", "url":URL, "text":"  "
+    }));
+    assert!(matches!(shell.response_to(id).0, ResponsePayload::Failure(_)));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].body.get("tools").is_none());
+    assert!(requests[0].body["messages"][1]["content"].as_str().unwrap().contains("quasar lighthouse"));
+    shell.shutdown();
+}
+
+#[test]
+fn remember_page_keeps_text_when_summary_route_blocks_cloud() {
+    let model = FakeServer::start(script_for("This should not be requested."));
+    let mut shell = Shell::start(Some(json!({
+        "flags":{"cloud_models_enabled":true},
+        "domains":{"cloud_denied":[url::Url::parse(URL).unwrap().host_str().unwrap()]},
+        "providers":[{"id":"cloud","kind":"open_ai_compatible","enabled":true,"execution":"cloud",
+            "base_url":model.base_url,"models":[{"model_id":"m"}]}]
+    })), "remember-private-page");
+    let id = shell.request(Method::AgentControl, &json!({
+        "op":"remember_page","url":URL,"text":"Private article text."
+    }));
+    let (ResponsePayload::Ok(saved), _) = shell.response_to(id) else {
+        panic!("page save failed without a summary");
+    };
+    assert_eq!(saved["summarized"], false);
+    assert!(model.requests().is_empty());
+    let memory = ai_utility::agent::store::Store::new(&shell.profile);
+    let record = memory.memory_tool("memory_read", &json!({
+        "locator":saved["source"]["locator"]
+    })).unwrap();
+    assert_eq!(record["value"]["text"], "Private article text.");
+    assert!(record["value"]["summary"].is_null());
+    shell.shutdown();
+}
+
+#[test]
+fn remember_page_keeps_searchable_text_if_the_pdf_capture_is_incomplete() {
+    let mut shell = Shell::start(None, "remember-incomplete-pdf");
+    let stage = "remember-pdf-0123456789abcdefghijklmn";
+    let staged = shell.profile.join(stage);
+    std::fs::create_dir(&staged).unwrap();
+    std::fs::write(staged.join("part-01.pdf"), b"%PDF-1.4\n").unwrap();
+    let id = shell.request(Method::AgentControl, &json!({
+        "op":"remember_page", "url":URL, "title":"Lu You and his poems",
+        "text":"A commentary on Lu You's poem for his son. 陆游《示儿》。",
+        "pdf_capture":{"directory":stage,"parts":2},
+    }));
+    let (ResponsePayload::Ok(saved), _) = shell.response_to(id) else {
+        panic!("PDF failure should not prevent a text save");
+    };
+    assert_eq!(saved["pdf_parts"], 0);
+    assert!(saved["pdf_error"].is_string());
+    let store = ai_utility::agent::store::Store::new(&shell.profile);
+    for query in ["Lu You", "陆游"] {
+        let hits = store.memory_tool("memory_search", &json!({
+            "query":query, "filter":{"kind":"saved_page"}
+        })).unwrap();
+        assert_eq!(hits[0]["value"]["url"], URL);
+        assert!(hits[0]["value"].get("pdf").is_none());
+    }
+    assert_eq!(std::fs::read_dir(shell.profile.join("memory").join("attachments")).unwrap().count(), 0);
+    shell.shutdown();
+}
+
+#[test]
 fn ordinary_chat_succeeds_when_memory_capture_is_unavailable() {
     let mut shell = Shell::start(None, "memory-failure");
     std::fs::write(shell.profile.join("blocked"), "not a directory").unwrap();

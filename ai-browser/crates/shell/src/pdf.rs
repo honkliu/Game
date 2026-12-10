@@ -171,7 +171,7 @@ fn cookie_header(cookies: &[wry::cookie::Cookie<'static>], path: &str) -> String
     matching.into_iter().map(|cookie| format!("{}={}", cookie.name(), cookie.value())).collect::<Vec<_>>().join("; ")
 }
 
-fn fetch_authenticated(source: &str, cookies: &[wry::cookie::Cookie<'static>], cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch_authenticated(source: &str, cookies: &[wry::cookie::Cookie<'static>], cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
     let started = Instant::now();
     let initial = url::Url::parse(source).map_err(|_| "invalid PDF address")?;
     if initial.scheme() == "file" {

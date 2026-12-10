@@ -214,7 +214,12 @@ fn handle_agent_control(shared: &Arc<Shared>, workers: &mut Vec<JoinHandle<()>>,
             let spawned = std::thread::Builder::new().name("agent-admin".into()).spawn(move || {
                 let (config, _) = task::load_config(&worker.config_path);
                 let catalog = Catalog::from_config_with_credentials(&config, &worker.credentials);
-                match agent::admin::handle(&worker.agent_store, &worker.hub, &catalog, &params) {
+                let result = if op == "remember_page" {
+                    agent::memory::remember_page(&worker.agent_store, &config, &catalog, &params)
+                } else {
+                    agent::admin::handle(&worker.agent_store, &worker.hub, &catalog, &params)
+                };
+                match result {
                     Ok(value) => respond(&worker, id, &value),
                     Err(message) => worker.write(&Frame::failure(id, Failure::unsupported("agent.control_failed").with_detail(message))),
                 }

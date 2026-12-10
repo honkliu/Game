@@ -60,6 +60,7 @@ mod omnibox_worker;
 mod settings_page;
 mod providers;
 mod popups;
+mod pdf_export;
 mod window_controls;
 const SESSION_DEBOUNCE: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(250);
@@ -142,6 +143,8 @@ pub struct AppState {
     settings_page: settings_page::State,
     files: std::sync::Arc<crate::files::FileService>,
     file_jobs: usize,
+    pdf_export: Option<pdf_export::Job>,
+    remember_pdf_staging: HashMap<u64, tempfile::TempDir>,
     tabs: TabSet,
     groups: Vec<Group>,
     active: Option<TabId>,
@@ -283,6 +286,9 @@ pub enum AppMessage {
     /// A page script of an agent tool call returned (raw JSON text of its result).
     ApiEvalDone(u64, String),
     DevtoolsDone(u64, Result<String, String>),
+    PdfExport(u64, pdf_export::Event),
+    #[cfg(target_os = "macos")]
+    RememberPdfPoll(u64),
     /// The active page's content was read for an agent job (None: it could not be, or
     /// took too long, and the job goes ahead without it).
     AgentJob(u64, Option<String>),
@@ -1929,6 +1935,8 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
         settings_page: settings_page::State::default(),
         files: Default::default(),
         file_jobs: 0,
+        pdf_export: None,
+        remember_pdf_staging: HashMap::new(),
         tabs: TabSet::new(),
         groups: Vec::new(),
         active: None,
@@ -2361,6 +2369,11 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
             Event::UserEvent(AppMessage::DevtoolsDone(id, result)) => {
                 shared.borrow_mut().wv_site_data_done(id, result);
             }
+            Event::UserEvent(AppMessage::PdfExport(id, event)) => {
+                shared.borrow_mut().wv_pdf_export_event(id, event);
+            }
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(AppMessage::RememberPdfPoll(job)) => shared.borrow_mut().remember_pdf_poll(job),
             Event::UserEvent(AppMessage::AgentJob(id, raw)) => {
                 shared.borrow_mut().agent_job_done(id, raw);
             }

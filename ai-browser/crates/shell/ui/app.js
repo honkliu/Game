@@ -373,6 +373,10 @@ import { bridge } from './sidebar/mcp.js';
     return value;
   }
   let displayedTabId = null;
+  const rememberPage = $('#btn-remember-page');
+  const exportPdf = $('#btn-export-pdf');
+  let rememberingPage = false;
+  let exportingPdf = false;
   function updateChrome() {
     const t = activeTab();
     const changed = displayedTabId !== (t?.id ?? null);
@@ -387,6 +391,11 @@ import { bridge } from './sidebar/mcp.js';
     $('#zoom-label').textContent = `${Math.round(((t && t.zoom) || 1) * 100)}%`;
     const bookmarked = t && state.bookmarks ? state.bookmarks.has(t.url) : false;
     el.star.setAttribute('aria-pressed', String(!!bookmarked));
+    const page = state.canvas
+      ? state.tabs.find(tab => tab.id === state.canvas.cells.find(cell => cell.focused)?.tab_id)
+      : t;
+    rememberPage.disabled = rememberingPage || !/^https?:\/\//i.test(page?.url || '');
+    exportPdf.disabled = exportingPdf || !/^https?:\/\//i.test(page?.url || '');
     const active = state.downloads.filter((d) => d.state === 'in_progress').length;
     el.downloadBadge.hidden = active === 0;
     el.downloadBadge.textContent = String(active);
@@ -894,6 +903,51 @@ import { bridge } from './sidebar/mcp.js';
   el.reload.addEventListener('click', () => invoke('shell_page_navigation', { operation: 'reload' }));
   el.star.addEventListener('click', () => invoke('shell_bookmark', { operation: 'toggle' }));
   el.downloadsBtn.addEventListener('click', () => invoke('shell_ui', { operation: 'shortcut', name: 'open_downloads' }));
+  $('#btn-browse-memory').addEventListener('click', async () => {
+    try {
+      const current = await invoke('shell_agent', { operation: 'state_get' });
+      const url = current?.memory?.ui_url;
+      if (!url) {
+        toast('Memory UI is not available. Reconnect River memory in Settings.');
+        return;
+      }
+      await invoke('shell_tab', { operation: 'open', url });
+    } catch (error) {
+      toast(error.message || String(error));
+    }
+  });
+  rememberPage.addEventListener('click', async () => {
+    rememberingPage = true;
+    updateChrome();
+    try {
+      const saved = await invoke('shell_ui', { operation: 'shortcut', name: 'remember_page' });
+      const message = saved?.truncated ? 'Saved the beginning of the page to River memory' : 'Page saved to River memory';
+      const details = [];
+      if (saved?.pdf_parts) details.push(saved.pdf_parts === 1 ? 'PDF saved' : `${saved.pdf_parts} PDF parts saved`);
+      else if (saved?.pdf_error) details.push('PDF unavailable: ' + saved.pdf_error);
+      if (saved?.has_text === false) details.push('no readable text');
+      else if (saved?.summarized === false) details.push('AI summary unavailable');
+      toast(details.length ? message + ' (' + details.join('; ') + ')' : message);
+    } catch (error) {
+      toast(error.message || String(error));
+    } finally {
+      rememberingPage = false;
+      updateChrome();
+    }
+  });
+  exportPdf.addEventListener('click', async () => {
+    exportingPdf = true;
+    updateChrome();
+    try {
+      const { files } = await invoke('shell_ui', { operation: 'shortcut', name: 'export_pdf' });
+      toast(files.length === 1 ? `PDF saved to Downloads: ${files[0]}` : `${files.length} PDF parts saved to Downloads`);
+    } catch (error) {
+      toast(error.message || String(error));
+    } finally {
+      exportingPdf = false;
+      updateChrome();
+    }
+  });
   document.getElementById('btn-ai').addEventListener('click', () => invoke('shell_ui', { operation: 'shortcut', name: 'ask_ai' }));
   el.settings.addEventListener('click', () => invoke('shell_settings', { operation: 'open' }));
   el.newTab.addEventListener('click', () => invoke('shell_tab', { operation: 'open' }));
