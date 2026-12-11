@@ -546,6 +546,10 @@
       document.body?.offsetHeight || 0, document.body?.getBoundingClientRect().bottom + scrollY || 0);
   }
 
+  function pageSize() {
+    return { width: innerWidth, height: Math.max(html().scrollHeight, document.body.scrollHeight) };
+  }
+
   function scheduleLayout() {
     if (queued || !host?.isConnected) return;
     queued = true;
@@ -731,7 +735,6 @@
   }
 
   function place(e) {
-    if (pendingEditor) return;
     const x = e.clientX + scrollX;
     const width = Math.min(290, Math.max(150, bodyWidth() * 0.26));
     const w = clamp(Math.min(innerWidth - e.clientX, paperWidth() - x), 96, width);
@@ -1273,10 +1276,10 @@
     if (hide) cancelInteractions();
     const hiding = hide && (dirty.size > 0 || !!dirtyPaper);
     const changes = [...dirty.values()].map(entry => entry.change);
-    if (['measure','measure-remember'].includes(operation) && (stroke || erased || drag || dividerDrag || imageImports || pendingEditor)) {
+    if (operation === 'measure' && (stroke || erased || drag || dividerDrag || imageImports || pendingEditor)) {
       return { error:'Finish the current annotation before exporting' };
     }
-    if (['show','measure','measure-remember','refresh','refresh-control'].includes(operation)) {
+    if (['show','measure','refresh','refresh-control'].includes(operation)) {
       const previous = notes;
       notes = new Map(saved.slice(0, MAX_NOTES).map(note => {
         const old = previous.get(note.id);
@@ -1288,8 +1291,8 @@
       }
       for (const id of ranges.keys()) if (!notes.has(id)) ranges.delete(id);
     }
-    if (['show','measure','measure-remember'].includes(operation)) {
-      if (operation === 'show' || !visible && (operation !== 'measure-remember' || notes.size)) adaptiveLayout();
+    if (operation === 'show' || operation === 'measure') {
+      if (operation === 'show' || !visible && notes.size) adaptiveLayout();
       if (!dirtyPaper) {
         [cover, opacity] = paper || [0, 100];
         adaptiveAuto = !paper || paper[2] === true;
@@ -1330,35 +1333,31 @@
       detach();
       const root = document.scrollingElement || html();
       scrollTo({left:Math.min(scrollLeft, Math.max(0, root.scrollWidth - root.clientWidth)), top:scrollTop, behavior:'instant'});
-    } else if (operation === 'measure-remember' && !notes.size) {
+    } else if (operation === 'measure' && !notes.size) {
       printing = true;
       resumeFit = fitLayout;
       detach();
-      size = { width: innerWidth, height: html().scrollHeight };
-    } else if (operation === 'measure' || operation === 'measure-remember') {
-      if (notes.size || cover > 0 || paper) {
-        printing = true;
-        const style = html().style;
-        frozenWidth = { width:viewportWidth(), grid:bodyWidth(), source:sourceWidth(), paper:paperWidth(),
-          value:style.getPropertyValue('width'), priority:style.getPropertyPriority('width') };
-        style.setProperty('width', frozenWidth.width + 'px', 'important');
-        size = renderNotes();
-        if (media.size) {
-          imageReady = 'waiting';
-          decodeDeadline = Date.now() + 5000;
-          const run = ++decodeRun;
-          Promise.all(media.values()).then(results => {
-            if (run === decodeRun) imageReady = results.every(Boolean) ? 'ready' : 'error';
-          });
-        }
-      } else {
-        size = { width: innerWidth, height: baseHeight() };
+      size = pageSize();
+    } else if (operation === 'measure') {
+      printing = true;
+      const style = html().style;
+      frozenWidth = { width:viewportWidth(), grid:bodyWidth(), source:sourceWidth(), paper:paperWidth(),
+        value:style.getPropertyValue('width'), priority:style.getPropertyPriority('width') };
+      style.setProperty('width', frozenWidth.width + 'px', 'important');
+      size = renderNotes();
+      if (media.size) {
+        imageReady = 'waiting';
+        decodeDeadline = Date.now() + 5000;
+        const run = ++decodeRun;
+        Promise.all(media.values()).then(results => {
+          if (run === decodeRun) imageReady = results.every(Boolean) ? 'ready' : 'error';
+        });
       }
     } else if (operation === 'check-pdf') {
       if (imageReady === 'error' || imageReady === 'waiting' && Date.now() > decodeDeadline) {
         return { error:'Could not render a saved image in the PDF' };
       }
-      size = printing ? layout(true) : { width: innerWidth, height: baseHeight() };
+      size = printing && notes.size ? layout(true) : pageSize();
     } else if (operation === 'restore') {
       if (frozenWidth) {
         if (frozenWidth.value) html().style.setProperty('width', frozenWidth.value, frozenWidth.priority);

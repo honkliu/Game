@@ -36,7 +36,7 @@ process.exitCode = await run([['PDF export and Remember preserve continuous page
     app = await launch({ withProvider: false, debugPort: 9493 });
     const dir = path.join(app.data, 'pdf-downloads');
     await app.invoke('shell_settings', { operation: 'set', key: 'download_dir', value: dir });
-    for (const [route, count] of [['tall', 1], ['forced', 2], ['long', 2]]) {
+    for (const [route, count] of [['tall', 1], ['forced', process.platform === 'win32' ? 1 : 2], ['long', 2]]) {
       await app.invoke('shell_tab', { operation: 'open', url: `http://127.0.0.1:${port}/${route}` });
       const page = await app.pageWith(new RegExp(`/${route}$`));
       await page.waitForLoadState('load');
@@ -57,15 +57,17 @@ process.exitCode = await run([['PDF export and Remember preserve continuous page
         assert.match(pdf, /\/MediaBox\s*\[0\s+0\s+[\d.]+\s+\d{3,}/);
       }
       const first = fs.readFileSync(path.join(dir, files[0])).toString('latin1');
-      if (route === 'forced') {
+      if (route === 'forced' && process.platform === 'win32') {
         const height = Number(first.match(/\/MediaBox\s*\[0\s+0\s+[\d.]+\s+([\d.]+)/)?.[1]);
         assert.ok(height <= (screenHeight + 4) * 0.75 + 2,
-          'forced page breaks retain the original page size when retries cannot collapse them');
+          'forced print breaks must not enlarge the screen capture');
+        assert.match(first, /\/Subtype\s*\/Image\b/);
+      } else {
+        assert.match(first, /https:\/\/example\.test\/\)/, 'screen content, including its link, is preserved');
+        const last = fs.readFileSync(path.join(dir, files.at(-1))).toString('latin1');
+        assert.match(last, /https:\/\/example\.test\/end/, 'the bottom of the article is not clipped');
       }
       if (route === 'tall') original = Buffer.from(first, 'latin1');
-      assert.match(first, /https:\/\/example\.test\/\)/, 'screen content, including its link, is preserved');
-      const last = fs.readFileSync(path.join(dir, files.at(-1))).toString('latin1');
-      assert.match(last, /https:\/\/example\.test\/end/, 'the bottom of the article is not clipped');
       await app.shell.waitForFunction(() => document.querySelector('#toast').hidden);
     }
 
@@ -119,7 +121,7 @@ process.exitCode = await run([['PDF export and Remember preserve continuous page
     const history = await app.pageWith(/\/ui\/$/);
     await history.goto(new URL(`/ui/?document=${hit.document_id}&source=${encodeURIComponent(hit.source)}`, service.url).href);
     assert.equal(await history.getByRole('link', { name: 'Open PDF', exact: true }).getAttribute('href'), originalLink);
-    assert.equal(fs.readdirSync(dir).length, 5, 'Remember does not write to Downloads');
+    assert.equal(fs.readdirSync(dir).length, process.platform === 'win32' ? 4 : 5, 'Remember does not write to Downloads');
   } finally {
     try { await app?.close(); } finally { server.close(); }
   }

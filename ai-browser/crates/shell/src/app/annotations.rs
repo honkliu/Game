@@ -105,7 +105,6 @@ pub enum Action {
     FinishHide(u64, u64),
     Poll,
     Measure(u64),
-    MeasureRemember(u64),
     Fit(u64),
     Restore,
     Refresh,
@@ -254,8 +253,8 @@ impl AppState {
 
     fn annotation_target(&self, tab: TabId) -> Result<DocumentKey, String> {
         let page = self.tabs.get(tab).ok_or("The page is not open")?;
-        if page.loading || !web_url(&page.url) {
-            return Err("Open a loaded web page to use annotation paper".into());
+        if !web_url(&page.url) {
+            return Err("Open a web page to use annotation paper".into());
         }
         let live = self.live.get(&tab).ok_or("The page is not loaded")?;
         #[cfg(windows)]
@@ -381,7 +380,6 @@ impl AppState {
         id: u64,
         tab: TabId,
         document: DocumentKey,
-        remember: bool,
     ) -> Result<bool, String> {
         if self.annotation_editor.as_ref().is_some_and(|editor| editor.tab == tab)
         {
@@ -389,24 +387,11 @@ impl AppState {
         }
         let url = &self.tabs.get(tab).ok_or("The page is not open")?.url;
         if !self.annotations_visible(tab)
-            && (self
-                    .store
-                    .page_note_usage(url)
-                    .map_err(|e| e.to_string())?
-                    .is_empty()
-                    && (remember || self
-                        .store
-                        .page_paper(url)
-                        .map_err(|e| e.to_string())?
-                        .is_none()))
+            && self.store.page_note_usage(url).map_err(|e| e.to_string())?.is_empty()
         {
             return Ok(false);
         }
-        self.annotation_start(
-            tab,
-            document,
-            if remember { Action::MeasureRemember(id) } else { Action::Measure(id) },
-        )?;
+        self.annotation_start(tab, document, Action::Measure(id))?;
         Ok(true)
     }
 
@@ -515,14 +500,13 @@ impl AppState {
             Action::FinishHide(_, _) => "finish-hide",
             Action::Poll => "poll",
             Action::Measure(_) => "measure",
-            Action::MeasureRemember(_) => "measure-remember",
             Action::Fit(_) => "fit",
             Action::Restore => "restore",
             Action::Refresh => "refresh",
             Action::CheckPdf(_) => "check-pdf",
         };
         let input = match operation {
-            "show" | "measure" | "measure-remember" | "refresh" | "refresh-control" => self
+            "show" | "measure" | "refresh" | "refresh-control" => self
                 .store
                 .page_notes(url)
                 .map_err(|error| error.to_string())?,
@@ -532,7 +516,7 @@ impl AppState {
             Action::FinishHide(_, revision) => revision,
             _ => 0,
         };
-        let paper = if matches!(operation, "show" | "measure" | "measure-remember") {
+        let paper = if matches!(operation, "show" | "measure") {
             self.store.page_paper(url).map_err(|e| e.to_string())?
         } else {
             None
@@ -678,7 +662,7 @@ impl AppState {
             Action::Toggle(req) | Action::FinishHide(req, _) | Action::Control(req, _, _) => {
                 self.wv_reply_err(req, error)
             }
-            Action::Measure(req) | Action::MeasureRemember(req) | Action::CheckPdf(req) => {
+            Action::Measure(req) | Action::CheckPdf(req) => {
                 self.wv_pdf_export_event(req, super::pdf_export::Event::MeasureFailed(error))
             }
             Action::Fit(_) => self.emit("shell.toast", json!({"text":error})),
@@ -789,7 +773,7 @@ impl AppState {
                     json!({"mode":result["mode"],"status":result["status"]}),
                 );
             }
-            Action::Measure(req) | Action::MeasureRemember(req) | Action::CheckPdf(req)
+            Action::Measure(req) | Action::CheckPdf(req)
                 if result["pending"] == true || result["more"] == true =>
             {
                 let proxy = self.proxy();
@@ -798,7 +782,7 @@ impl AppState {
                     let _ = proxy.send_event(AppMessage::AnnotationPdfReady(tab, document, req));
                 });
             }
-            Action::Measure(req) | Action::MeasureRemember(req) | Action::CheckPdf(req) => {
+            Action::Measure(req) | Action::CheckPdf(req) => {
                 self.wv_pdf_export_event(
                     req,
                     super::pdf_export::Event::Measured(

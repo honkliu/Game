@@ -101,6 +101,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "WKContentWorld", "WKFrameInfo", "WKPDFConfiguration", "WKWebView"] }
 
 [target.'cfg(windows)'.dependencies]
+base64 = "0.22"
+jpeg-decoder = { version = "0.3", default-features = false }
 # Shared WebView2 environment. wry's `WebContext` is a zero-sized token on
 # Windows (see wry-0.57.2/src/web_context.rs), so every webview would otherwise
 # create its own browser process. Creating one environment ourselves and passing

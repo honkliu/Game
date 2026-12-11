@@ -991,7 +991,7 @@ import { bridge } from './sidebar/mcp.js';
     if (p.tab_id !== annotationTab) return;
     for (const button of annotationRibbon.querySelectorAll('button[aria-pressed]')) {
       const tool = button.dataset.paper;
-      button.setAttribute('aria-pressed', String(tool === 'text' ? p.mode !== 'select' : tool === p.mode));
+      button.setAttribute('aria-pressed', String(tool === p.mode));
     }
     annotationRibbon.querySelector('[data-paper="erase"]').hidden = p.mode === 'select';
     penOptions.hidden = p.mode !== 'ink';

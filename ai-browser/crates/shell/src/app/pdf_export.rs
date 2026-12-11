@@ -6,6 +6,10 @@ use serde_json::{json, Value};
 
 use super::{AppMessage, AppState, TabId};
 
+#[cfg(windows)]
+#[path = "pdf_screen.rs"]
+mod screen;
+
 const CSS_PIXELS_PER_INCH: f64 = 96.0;
 const MAX_PAGE_PIXELS: f64 = 200.0 * CSS_PIXELS_PER_INCH;
 #[cfg(target_os = "macos")]
@@ -23,7 +27,11 @@ pub enum Event {
     #[cfg(windows)]
     ScreenMedia(Result<String, String>),
     #[cfg(windows)]
+    RootNormalized(Result<String, String>),
+    #[cfg(windows)]
     Inspected(Result<(Vec<u8>, usize), String>),
+    #[cfg(windows)]
+    Captured(Result<String, String>),
     Rendered(Result<Vec<u8>, String>),
     Written(Result<Vec<PathBuf>, String>),
     Timeout,
@@ -46,7 +54,9 @@ pub(super) struct Job {
     #[cfg(windows)]
     print_height: f64,
     #[cfg(windows)]
-    best_render: Option<(usize, Vec<u8>)>,
+    screen: Option<screen::Capture>,
+    #[cfg(windows)]
+    root_normalized: bool,
     #[cfg(target_os = "macos")]
     parts: Vec<Vec<u8>>,
 }
@@ -95,7 +105,9 @@ impl AppState {
             #[cfg(windows)]
             print_height: 0.0,
             #[cfg(windows)]
-            best_render: None,
+            screen: None,
+            #[cfg(windows)]
+            root_normalized: false,
             #[cfg(target_os = "macos")]
             parts: Vec::new(),
         };
@@ -106,7 +118,7 @@ impl AppState {
 
     fn start_pdf_export(&mut self, mut job: Job) -> Result<(), String> {
         let id = job.id;
-        job.annotated = self.prepare_annotations_for_pdf(id, job.tab, job.document, job.memory.is_some())?;
+        job.annotated = self.prepare_annotations_for_pdf(id, job.tab, job.document)?;
         if !job.annotated {
             let proxy = self.proxy();
             self.live.get(&job.tab).ok_or("The page is not loaded")?.webview
@@ -147,7 +159,9 @@ impl AppState {
                 #[cfg(windows)]
                 print_height: 0.0,
                 #[cfg(windows)]
-                best_render: None,
+                screen: None,
+                #[cfg(windows)]
+                root_normalized: false,
                 #[cfg(target_os = "macos")]
                 parts: Vec::new(),
             };
@@ -195,28 +209,47 @@ impl AppState {
             #[cfg(windows)]
             Event::ScreenMedia(result) => result.and_then(|_| self.pdf_export_render(&job)),
             #[cfg(windows)]
+            Event::RootNormalized(result) => {
+                if result.is_ok_and(|raw| serde_json::from_str::<Value>(&raw)
+                    .is_ok_and(|reply| reply["result"]["value"] == true))
+                {
+                    self.pdf_export_render(&job).or_else(|_| self.pdf_export_start_screen(&mut job))
+                } else {
+                    self.pdf_export_start_screen(&mut job)
+                }
+            }
+            #[cfg(windows)]
             Event::Inspected(result) => result.and_then(|(bytes, pages)| {
                 // Printing at the paper width can make a responsive page taller.
-                // Bound retries and retain the best result when breaks are intentional.
+                // Retry ordinary reflow before falling back to a screen-layout capture.
                 let retry_limit = (job.height * 3.0).min(MAX_PAGE_PIXELS);
                 if pages > 1 {
-                    if job.best_render.as_ref().is_none_or(|(best, _)| pages < *best) {
-                        job.best_render = Some((pages, bytes));
-                    }
                     if job.print_height < retry_limit {
                         job.print_height = (job.print_height * 1.25)
                             .max(job.print_height + 256.0)
                             .min(retry_limit);
                         self.pdf_export_render(&job)
+                    } else if !job.root_normalized {
+                        self.pdf_export_normalize_root(&mut job)
+                            .or_else(|_| self.pdf_export_start_screen(&mut job))
                     } else {
-                        let (_, best) = job.best_render.take().ok_or("The browser returned no PDF")?;
-                        self.pdf_export_save(&mut job, vec![best])
+                        self.pdf_export_start_screen(&mut job)
                     }
                 } else {
-                    job.best_render = None;
                     self.pdf_export_save(&mut job, vec![bytes])
                 }
             }),
+            #[cfg(windows)]
+            Event::Captured(result) => result.and_then(|raw| {
+                let capture = job.screen.as_mut().ok_or("No PDF screenshot capture is active")?;
+                if capture.push(raw)? {
+                    self.pdf_export_write(&mut job, Vec::new())
+                } else {
+                    self.pdf_export_capture_screen(&job)
+                }
+            }),
+            #[cfg(windows)]
+            Event::Rendered(Err(_)) if job.root_normalized => self.pdf_export_start_screen(&mut job),
             Event::Rendered(result) => {
                 result.and_then(|bytes| self.pdf_export_rendered(&mut job, bytes))
             }
@@ -282,6 +315,24 @@ impl AppState {
 
     fn pdf_export_restore_media(&self, job: &mut Job) {
         #[cfg(windows)]
+        if std::mem::take(&mut job.root_normalized) {
+            if let Some(live) = self.live.get(&job.tab) {
+                let key = json!(format!("__riverPdfRootHeight_{}", job.id));
+                let expression = format!(r#"(() => {{
+                    const saved = globalThis[{key}];
+                    delete globalThis[{key}];
+                    if (saved?.root !== document.documentElement) return;
+                    const style = saved.root.style;
+                    if (style.getPropertyValue('height') !== '100%' ||
+                        style.getPropertyPriority('height') !== 'important') return;
+                    if (saved.height) style.setProperty('height', saved.height, saved.priority);
+                    else style.removeProperty('height');
+                }})()"#);
+                let _ = super::devtools::call(&live.webview, "Runtime.evaluate",
+                    &json!({"expression":expression}), |_| {});
+            }
+        }
+        #[cfg(windows)]
         if std::mem::take(&mut job.media_changed) {
             if let Some(live) = self.live.get(&job.tab) {
                 let _ = super::devtools::call(
@@ -311,7 +362,7 @@ impl AppState {
 
     fn pdf_export_rendered(&self, job: &mut Job, bytes: Vec<u8>) -> Result<(), String> {
         #[cfg(windows)]
-        if job.print_height < MAX_PAGE_PIXELS || job.best_render.is_some() {
+        if job.height <= MAX_PAGE_PIXELS {
             let proxy = self.proxy();
             let id = job.id;
             std::thread::Builder::new().name("pdf-inspect".into()).spawn(move || {
@@ -337,15 +388,68 @@ impl AppState {
 
     fn pdf_export_save(&self, job: &mut Job, bytes: Vec<Vec<u8>>) -> Result<(), String> {
         self.pdf_export_restore_media(job);
+        self.pdf_export_write(job, bytes)
+    }
+
+    #[cfg(windows)]
+    fn pdf_export_normalize_root(&self, job: &mut Job) -> Result<(), String> {
+        let webview = &self.live.get(&job.tab).ok_or("The page is no longer open")?.webview;
+        let key = json!(format!("__riverPdfRootHeight_{}", job.id));
+        // A viewport-relative root can outgrow every paper height, but only at the paper width.
+        let expression = format!(r#"(() => {{
+            if (location.href !== {url} || !document.documentElement) return false;
+            const root = document.documentElement, style = root.style;
+            globalThis[{key}] = {{ root, height:style.getPropertyValue('height'),
+                priority:style.getPropertyPriority('height') }};
+            style.setProperty('height', '100%', 'important');
+            return true;
+        }})()"#, url = json!(job.url));
+        job.root_normalized = true;
+        job.print_height = (job.height + 2.0).min(MAX_PAGE_PIXELS);
+        let proxy = self.proxy();
+        let id = job.id;
+        super::devtools::call(webview, "Runtime.evaluate", &json!({"expression":expression}), move |result| {
+            let _ = proxy.send_event(AppMessage::PdfExport(id, Event::RootNormalized(result)));
+        })
+    }
+
+    #[cfg(windows)]
+    fn pdf_export_start_screen(&self, job: &mut Job) -> Result<(), String> {
+        self.pdf_export_restore_media(job);
+        job.screen = Some(screen::Capture::new(job.width, job.height));
+        self.pdf_export_capture_screen(job)
+    }
+
+    #[cfg(windows)]
+    fn pdf_export_capture_screen(&self, job: &Job) -> Result<(), String> {
+        let webview = &self.live.get(&job.tab).ok_or("The page is no longer open")?.webview;
+        let capture = job.screen.as_ref().ok_or("No PDF screenshot capture is active")?;
+        let proxy = self.proxy();
+        let id = job.id;
+        super::devtools::call(webview, "Page.captureScreenshot", &capture.params(), move |result| {
+            let _ = proxy.send_event(AppMessage::PdfExport(id, Event::Captured(result)));
+        })
+    }
+
+    fn pdf_export_write(&self, job: &mut Job, bytes: Vec<Vec<u8>>) -> Result<(), String> {
         let directory = job.directory.clone();
         let title = job.title.clone();
         let memory = job.memory.is_some();
+        #[cfg(windows)]
+        let screen = job.screen.take();
         let proxy = self.proxy();
         let id = job.id;
         std::thread::Builder::new()
             .name("pdf-export".into())
             .spawn(move || {
-                let result = save_export(&directory, &title, bytes, memory);
+                #[cfg(windows)]
+                let bytes = match screen {
+                    Some(capture) => capture.into_pdf().map(|pdf| vec![pdf]),
+                    None => Ok(bytes),
+                };
+                #[cfg(not(windows))]
+                let bytes = Ok(bytes);
+                let result = bytes.and_then(|bytes| save_export(&directory, &title, bytes, memory));
                 let _ = proxy.send_event(AppMessage::PdfExport(id, Event::Written(result)));
             })
             .map_err(|error| error.to_string())?;
