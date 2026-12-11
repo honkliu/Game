@@ -609,8 +609,15 @@ impl AppState {
         if !self.live.contains_key(&id) {
             return Err("The page is not loaded.".into());
         }
+        if self.finish_annotation_first(id, annotations::Finish::Fit)? {
+            return Ok(());
+        }
         self.wv_page_zoom_step(id, "zoom_reset");
-        self.measure_fit_width(id, 1.0, 0)
+        if self.annotations_visible(id) {
+            self.annotation_fit_width(id, self.zoom_request)
+        } else {
+            self.measure_fit_width(id, 1.0, 0)
+        }
     }
 
     fn measure_fit_width(&self, id: TabId, zoom: f64, previous_width: u64) -> Result<(), String> {
@@ -710,6 +717,7 @@ impl AppState {
         }
 
         fn wv_page_zoom_set(&self, id: TabId, factor: f64) {
+            self.annotation_unfit(id);
             let Some(live) = self.live.get(&id) else { return };
             if self.is_viewer_tab(id) {
                 let _ = live.webview.zoom(1.0);
@@ -1021,8 +1029,8 @@ impl AppState {
             let _ = ov.set_bounds(layout::rect(0, 0, 0, 0));
         }
         self.emit_raw("overlay", "overlay.state", json!({ "open": false }));
-        if let Some(req) = unfinished {
-            self.wv_reply_err(req.request(), "The annotation editor was closed");
+        if let Some(req) = unfinished.and_then(|finish| finish.request()) {
+            self.wv_reply_err(req, "The annotation editor was closed");
         }
         // §3.6: focus returns to the page.
         if let Some(id) = self.active.filter(|_| focus_page) {

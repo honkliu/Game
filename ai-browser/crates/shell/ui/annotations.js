@@ -12,17 +12,31 @@
   const encoder = new TextEncoder();
   let tool = 'select', stroke, erased, hover, sequence = 0, imageImports = 0, imageReady = 'ready';
   let frameStyle, imageImportRun = 0;
+  let adaptive, adaptiveAuto = false, fitLayout, resumeFit;
   let color = '#172033', weight = 2, status = '', saveError = '', uiChanged = true, press, pageClicked = false;
   const tip = { set textContent(value) { status = value; uiChanged = true; } };
   let queued = false, anchorRefresh = 0;
   const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
   const html = () => document.documentElement;
-  const viewportWidth = () => frozenWidth?.width || html().clientWidth || innerWidth;
+  const viewportWidth = () => frozenWidth?.width || fitLayout?.width || html().clientWidth || innerWidth;
   // CSS pixels are already zoomed by the WebView; keep the note coordinate grid
   // stable as the responsive webpage's viewport changes under native zoom.
-  const bodyWidth = () => frozenWidth?.grid || Math.round(viewportWidth() * pageZoom);
-  const sourceWidth = () => frozenWidth?.source || Math.max(viewportWidth(), document.body.scrollWidth);
-  const paperWidth = () => sourceWidth() + bodyWidth() * 0.3;
+  const bodyWidth = () => frozenWidth?.grid || fitLayout?.grid || Math.round(viewportWidth() * pageZoom);
+  const sourceWidth = () => frozenWidth?.source || fitLayout?.source || Math.max(viewportWidth(), document.body.scrollWidth);
+  const sourceOverflows = width => sourceWidth() > width + Math.max(2, innerWidth - html().clientWidth + 2);
+  const paperWidth = () => {
+    if (frozenWidth?.paper || fitLayout?.paper) return frozenWidth?.paper || fitLayout.paper;
+    const source = sourceWidth();
+    if (!adaptive) return source + bodyWidth() * 0.3;
+    let full = Math.max(source, source * (1 - cover) + 350);
+    for (const note of notes.values()) {
+      if (note.kind !== 'image' && note.kind !== 'ink' && !note.text) continue;
+      const x = note.x * (note.absoluteX ? 1 : bodyWidth());
+      const w = note.w || Math.min(290, Math.max(150, bodyWidth() * 0.26));
+      full = Math.max(full, x + w);
+    }
+    return full;
+  };
   const key = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
   const paperStyle = `
     :host { all: initial; position:absolute!important; top:0!important; left:0!important;
@@ -106,6 +120,308 @@
     return el;
   }
 
+  function visibleElement(element) {
+    if (!element) return false;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && getComputedStyle(element).visibility === 'visible';
+  }
+
+  function restoreAdaptive() {
+    if (!adaptive) return;
+    const {members, sheet: style, observer} = adaptive;
+    observer?.disconnect();
+    if (style) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(item => item !== style);
+    for (const {element, attribute, previous} of members) {
+      if (attribute && element.getAttribute(attribute) === '') {
+        if (previous === null) element.removeAttribute(attribute);
+        else element.setAttribute(attribute, previous);
+      }
+    }
+    adaptive = null;
+  }
+
+  function clearFit(reflow = true) {
+    if (!fitLayout) return;
+    const state = fitLayout;
+    fitLayout = null;
+    const root = html(), style = root.style;
+    if (style.getPropertyValue('width') === state.width + 'px' && style.getPropertyPriority('width') === 'important') {
+      if (state.value) style.setProperty('width', state.value, state.priority);
+      else style.removeProperty('width');
+    }
+    if (root.getAttribute('data-river-annotation-fit') === state.marker) {
+      if (state.previous === null) root.removeAttribute('data-river-annotation-fit');
+      else root.setAttribute('data-river-annotation-fit', state.previous);
+    }
+    if (reflow && adaptive) {
+      restoreAdaptive();
+      adaptiveLayout();
+      if (adaptiveAuto) cover = adaptive ? clamp(1 - adaptive.left / sourceWidth(), 0, 1) : 0;
+    }
+    if (reflow) scheduleLayout();
+  }
+
+  function fitPaper() {
+    clearFit();
+    const root = html(), style = root.style;
+    if (Math.ceil(paperWidth()) <= root.clientWidth && root.scrollWidth <= root.clientWidth) return;
+    const marker = String(Math.max(0, innerWidth - root.clientWidth));
+    fitLayout = {width:viewportWidth(), grid:bodyWidth(), source:sourceWidth(), paper:paperWidth(),
+      value:style.getPropertyValue('width'), priority:style.getPropertyPriority('width'),
+      marker, previous:root.getAttribute('data-river-annotation-fit')};
+    root.setAttribute('data-river-annotation-fit', marker);
+    style.setProperty('width', fitLayout.width + 'px', 'important');
+    layout();
+  }
+
+  function adaptiveLayout() {
+    if (adaptive || !('adoptedStyleSheets' in document) || scrollX ||
+        sourceOverflows(viewportWidth())) return;
+    const width = viewportWidth();
+    const elements = [...document.body.querySelectorAll('*')];
+    if (elements.length > 6000) return;
+    const candidates = elements
+      .map(element => ({element, rect:element.getBoundingClientRect()}))
+      .filter(({rect}) => rect.width > 100 && rect.height > 0 && rect.width <= width - 100 &&
+        rect.left >= 50 && width - rect.right >= 50 &&
+        Math.abs(rect.left - (width - rect.right)) <= 16)
+      .sort((a, b) => b.rect.width - a.rect.width);
+    if (!candidates.length) return;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const text = [];
+    let item;
+    while ((item = walker.nextNode())) {
+      if (text.length >= 10000) return;
+      if (item.data.trim() && !item.parentElement?.closest('script,style,noscript,template')) text.push(item);
+    }
+    const meaningful = elements.filter(element =>
+      element.matches('a,button,input,textarea,select,img,video,canvas,svg,iframe,frame,[contenteditable]'));
+    const visible = visibleElement;
+    const fixedElements = elements.filter(element => getComputedStyle(element).position === 'fixed' && visible(element));
+    if (candidates.length > 1000) return;
+    for (const {element, rect} of candidates) {
+      if (element.scrollWidth > element.clientWidth + 2 || getComputedStyle(element).position === 'fixed') continue;
+      let ancestor = element.parentElement, fixedAncestor = false;
+      while (ancestor && ancestor !== document.body) {
+        if (getComputedStyle(ancestor).position === 'fixed') { fixedAncestor = true; break; }
+        ancestor = ancestor.parentElement;
+      }
+      if (fixedAncestor) continue;
+      if (meaningful.some(other => !element.contains(other) && visible(other))) continue;
+      if (text.some(other => !element.contains(other) && other.parentElement && visible(other.parentElement))) continue;
+      if (fixedElements.some(other => element.contains(other))) continue;
+      const shift = Math.max(0, rect.left - 50);
+      const member = {element, attribute:null, previous:null};
+      const state = {members:[member], left:rect.right - shift, sheet:null};
+      if (shift > 0.5) {
+        const style = getComputedStyle(element);
+        const left = parseFloat(style.marginLeft), right = parseFloat(style.marginRight);
+        if (!Number.isFinite(left) || !Number.isFinite(right)) continue;
+        const attribute = 'data-river-annotation-layout-' + key();
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(':is(#river-annotation-layout, [' + attribute + '])[' + attribute + '] {' +
+          'margin-left:' + (left - shift) + 'px!important;margin-right:' + (right + shift) + 'px!important}');
+        member.attribute = attribute;
+        member.previous = element.getAttribute(attribute);
+        state.sheet = sheet;
+        element.setAttribute(attribute, '');
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        adaptive = state;
+        const moved = element.getBoundingClientRect();
+        if (Math.abs(moved.left - (rect.left - shift)) > 2 || Math.abs(moved.width - rect.width) > 2 ||
+            sourceOverflows(width)) {
+          restoreAdaptive();
+          continue;
+        }
+        state.left = moved.right;
+      } else {
+        adaptive = state;
+      }
+      watchAdaptive(state);
+      return;
+    }
+
+    const members = [];
+    for (const candidate of candidates) {
+      const {element} = candidate;
+      if (members.some(member => member.element.contains(element))) continue;
+      if (element.scrollWidth > element.clientWidth + 2 ||
+          getComputedStyle(element).position === 'fixed' ||
+          fixedElements.some(other => element.contains(other))) continue;
+      const style = getComputedStyle(element);
+      const left = parseFloat(style.marginLeft), right = parseFloat(style.marginRight);
+      if (!Number.isFinite(left) || !Number.isFinite(right)) continue;
+      members.push({...candidate, left, right, attribute:null, previous:null});
+    }
+    const contains = element => members.some(member => member.element.contains(element));
+    if (!members.length || meaningful.some(element => visible(element) && !contains(element)) ||
+        text.some(node => node.parentElement && visible(node.parentElement) && !contains(node))) {
+      return adaptiveRootLayout(candidates, elements, meaningful, text, fixedElements, width);
+    }
+    const right = Math.max(...members.map(member => member.rect.right));
+    const shift = Math.max(0, Math.min(...members.map(member => member.rect.left - 50)));
+    const state = {members, left:right - shift, sheet:null};
+    if (shift > 0.5) {
+      const sheet = new CSSStyleSheet();
+      const rules = members.map(member => {
+        member.attribute = 'data-river-annotation-layout-' + key();
+        member.previous = member.element.getAttribute(member.attribute);
+        member.element.setAttribute(member.attribute, '');
+        return ':is(#river-annotation-layout, [' + member.attribute + '])[' + member.attribute + '] {' +
+          'margin-left:' + (member.left - shift) + 'px!important;margin-right:' + (member.right + shift) + 'px!important}';
+      });
+      sheet.replaceSync(rules.join('\n'));
+      state.sheet = sheet;
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      adaptive = state;
+      if (members.some(member => {
+        const moved = member.element.getBoundingClientRect();
+        return Math.abs(moved.left - (member.rect.left - shift)) > 2 ||
+          Math.abs(moved.width - member.rect.width) > 2;
+      }) || sourceOverflows(width)) {
+        restoreAdaptive();
+        return adaptiveRootLayout(candidates, elements, meaningful, text, fixedElements, width);
+      }
+    } else adaptive = state;
+    watchAdaptive(state);
+  }
+
+  function adaptiveRootLayout(candidates, elements, meaningful, text, fixedElements, width) {
+    const reference = candidates.find(({element}) => {
+      if (getComputedStyle(element).position === 'fixed') return false;
+      return element.scrollWidth <= element.clientWidth + 2;
+    });
+    if (!reference) return;
+    const target = Math.ceil(reference.rect.width + 100);
+    if (target >= width - 40) return;
+    const bounds = node => {
+      if (node.nodeType === Node.ELEMENT_NODE) return node.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getBoundingClientRect();
+    };
+    const items = [...meaningful.filter(visibleElement),
+      ...text.filter(node => visibleElement(node.parentElement))]
+      .map(node => ({node, rect:bounds(node)}))
+      .filter(({rect}) => rect.width > 1 && rect.height > 1);
+    const fixedPositions = fixedElements.map(element => ({element, rect:element.getBoundingClientRect()}));
+    const state = {members:[], sheet:new CSSStyleSheet(), rootLayout:true};
+    const rules = [];
+    const add = (element, declaration) => {
+      let member = state.members.find(item => item.element === element);
+      if (!member) {
+        const attribute = 'data-river-annotation-layout-' + key();
+        member = {element, attribute, previous:element.getAttribute(attribute)};
+        state.members.push(member);
+        element.setAttribute(attribute, '');
+      }
+      rules.push(':is(#river-annotation-layout, [' + member.attribute + '])[' + member.attribute + '] {' + declaration + '}');
+    };
+    const update = () => state.sheet.replaceSync(rules.join('\n'));
+    add(document.body, 'width:' + target + 'px!important');
+    update();
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, state.sheet];
+    adaptive = state;
+    for (const element of elements) {
+      const rect = element.getBoundingClientRect();
+      if (rect.width > target + 4 && rect.width >= width - 16) add(element, 'width:' + target + 'px!important');
+    }
+    update();
+    const moved = reference.element.getBoundingClientRect();
+    const shift = reference.rect.left - moved.left;
+    if (shift < 1 || Math.abs(moved.width - reference.rect.width) > 2) {
+      restoreAdaptive();
+      return;
+    }
+    for (const element of elements) {
+      if (element.getBoundingClientRect().width <= target + 4) continue;
+      const style = getComputedStyle(element);
+      const left = parseFloat(style.paddingLeft), rightPadding = parseFloat(style.paddingRight);
+      const declarations = [];
+      if (left > shift + 1) declarations.push('padding-left:' + (left - shift) + 'px!important');
+      if (rightPadding > shift + 1) declarations.push('padding-right:' + (rightPadding - shift) + 'px!important');
+      if (declarations.length) add(element, declarations.join(';'));
+    }
+    update();
+    let right = moved.right;
+    for (const {element, rect:original} of fixedPositions) {
+      if (fixedElements.some(parent => parent !== element && parent.contains(element))) continue;
+      const before = element.getBoundingClientRect();
+      if (before.width >= target - 4) continue;
+      const style = getComputedStyle(element);
+      if (style.translate !== 'none') { restoreAdaptive(); return; }
+      let left = original.left;
+      if (original.left >= reference.rect.right) left = target + 10;
+      else if (original.right > reference.rect.left) left -= shift;
+      if (Math.abs(left - before.left) > 0.5) add(element, 'translate:' + (left - before.left) + 'px 0!important');
+      right = Math.max(right, left + before.width);
+    }
+    update();
+    for (const item of items) {
+      const after = bounds(item.node);
+      if (Math.abs(after.width - item.rect.width) > 2 || Math.abs(after.height - item.rect.height) > 2 ||
+          after.left < -2) {
+        restoreAdaptive();
+        return;
+      }
+      right = Math.max(right, after.right);
+    }
+    if (right >= width - 10) { restoreAdaptive(); return; }
+    state.left = right;
+    watchAdaptive(state);
+  }
+
+  function watchAdaptive(state) {
+      const visible = visibleElement;
+      const contains = element => state.members.some(member => member.element.contains(element));
+      state.observer = new MutationObserver(records => {
+        if (adaptive !== state || printing) return;
+        if (state.rootLayout) {
+          const unsafe = records.some(record => {
+            const nodes = record.type === 'characterData' ? [record.target.parentElement] : [...record.addedNodes];
+            return nodes.some(node => {
+              if (!node) return false;
+              if (node.nodeType === Node.TEXT_NODE) node = node.parentElement;
+              if (node?.nodeType !== Node.ELEMENT_NODE) return false;
+              const children = node.querySelectorAll('*');
+              if (children.length > 1000) return true;
+              return [node, ...children].some(child => {
+                if (!visible(child)) return false;
+                const rect = child.getBoundingClientRect();
+                return getComputedStyle(child).position === 'fixed' ||
+                  child.matches('a,button,input,textarea,select,img,video,canvas,svg,iframe,frame,[contenteditable]') &&
+                    (rect.left < -2 || rect.right > state.left + 2);
+              });
+            });
+          });
+          if (!unsafe && state.members.every(({element}) => element.isConnected)) return;
+          clearFit(false);
+          restoreAdaptive();
+          if (adaptiveAuto) cover = 0;
+          scheduleLayout();
+          return;
+        }
+        const outside = records.some(record => !contains(record.target) &&
+          (record.type === 'characterData' && record.target.data.trim() && visible(record.target.parentElement) ||
+            [...record.addedNodes].some(added => added.nodeType === Node.ELEMENT_NODE ||
+              added.nodeType === Node.TEXT_NODE && added.data.trim())));
+        const fixed = records.some(record => [...record.addedNodes].some(added => {
+          if (added.nodeType !== Node.ELEMENT_NODE || !contains(added)) return false;
+          const children = added.querySelectorAll('*');
+          return children.length > 1000 || [added, ...children].some(child =>
+            getComputedStyle(child).position === 'fixed' && visible(child));
+        }));
+        if (state.members.some(({element}) => !element.isConnected || element.scrollWidth > element.clientWidth + 2) ||
+            outside || fixed) {
+          clearFit(false);
+          restoreAdaptive();
+          if (adaptiveAuto) cover = 0;
+          scheduleLayout();
+        }
+      });
+      state.observer.observe(document.body, {subtree:true, childList:true, characterData:true});
+  }
+
   function drawPaper() {
     if (!host) {
       host = node('div', '');
@@ -125,7 +441,7 @@
       divider.addEventListener('keydown', e => {
         if (!e.isTrusted || printing || !['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
         e.preventDefault();
-        setPaper(e.key === 'Home' ? 1 : e.key === 'End' ? 0 : cover + (e.key === 'ArrowLeft' ? 0.02 : -0.02), opacity);
+        setPaper(e.key === 'Home' ? 1 : e.key === 'End' ? 0 : cover + (e.key === 'ArrowLeft' ? 0.02 : -0.02), opacity, true, true);
       });
       marks = node('div', 'marks');
       surface = node('div', 'surface');
@@ -194,10 +510,11 @@
     }
   }
 
-  function setPaper(nextCover, nextOpacity, commit = true) {
+  function setPaper(nextCover, nextOpacity, commit = true, manual = false) {
     cover = clamp(nextCover, 0, 1);
     opacity = nextOpacity;
-    if (commit) { dirtyPaper = {revision:++sequence, value:[cover, opacity]}; uiChanged = true; }
+    if (manual) adaptiveAuto = false;
+    if (commit) { dirtyPaper = {revision:++sequence, value:[cover, opacity, adaptiveAuto]}; uiChanged = true; }
     layout();
   }
 
@@ -219,7 +536,7 @@
     if (commit) moveDivider(e);
     const { start } = dividerDrag;
     dividerDrag = null;
-    setPaper(commit ? cover : start, opacity, commit && cover !== start);
+    setPaper(commit ? cover : start, opacity, commit && cover !== start, commit && cover !== start);
   }
 
   function baseHeight() {
@@ -834,6 +1151,8 @@
     selectCard();
     cancelInteractions();
     host?.remove();
+    clearFit(false);
+    restoreAdaptive();
     if (paperOverflow) {
       if (paperOverflow[0]) html().style.setProperty('overflow-x', ...paperOverflow);
       else html().style.removeProperty('overflow-x');
@@ -845,7 +1164,14 @@
     hover = null;
   }
 
-  addEventListener('resize', scheduleLayout);
+  addEventListener('resize', () => {
+    if (adaptive && !printing && !fitLayout) {
+      restoreAdaptive();
+      adaptiveLayout();
+      if (adaptiveAuto) cover = adaptive ? clamp(1 - adaptive.left / sourceWidth(), 0, 1) : 0;
+    }
+    scheduleLayout();
+  });
   addEventListener('scroll', scheduleLayout, { passive: true });
   document.addEventListener('selectionchange', rememberSelection);
   document.addEventListener('pointermove', e => { if (visible && e.isTrusted) hover = position(e); }, true);
@@ -892,6 +1218,7 @@
   Object.defineProperty(globalThis, '__riverPaperSaveFailed', { value() {
     if (dirty.size || dirtyPaper) { saveError = 'Changes not saved. Keep this page open while River retries.'; uiChanged = true; }
   } });
+  Object.defineProperty(globalThis, '__riverPaperUnfit', { value() { clearFit(); } });
 
   Object.defineProperty(globalThis, '__riverPaper', { value(operation, url, saved, ack = 0, active = true, control, editorFree = true, paper, zoom = 1) {
     if (location.href !== url || !html() || !document.body || document.contentType === 'application/pdf') {
@@ -914,19 +1241,15 @@
       pageZoom = zoom;
       scheduleLayout();
     }
-    if ((operation === 'show' || operation === 'measure') && !dirtyPaper) {
-      [cover, opacity] = paper || [0, 100];
-      uiChanged = true;
-    }
     let size;
     const hide = operation === 'hide' || operation === 'finish-hide';
     if (hide) cancelInteractions();
     const hiding = hide && (dirty.size > 0 || !!dirtyPaper);
     const changes = [...dirty.values()].map(entry => entry.change);
-    if (operation === 'measure' && (stroke || erased || drag || dividerDrag || imageImports || pendingEditor)) {
+    if (['measure','measure-remember'].includes(operation) && (stroke || erased || drag || dividerDrag || imageImports || pendingEditor)) {
       return { error:'Finish the current annotation before exporting' };
     }
-    if (['show','measure','refresh','refresh-control'].includes(operation)) {
+    if (['show','measure','measure-remember','refresh','refresh-control'].includes(operation)) {
       notes = new Map(saved.slice(0, MAX_NOTES).map(note => [note.id, note]));
       for (const note of notes.values()) lastOrder = Math.max(lastOrder, note.order || 0);
       for (const note of changes) {
@@ -934,11 +1257,25 @@
       }
       for (const id of ranges.keys()) if (!notes.has(id)) ranges.delete(id);
     }
+    if (['show','measure','measure-remember'].includes(operation)) {
+      if (operation === 'show' || !visible && (operation !== 'measure-remember' || notes.size)) adaptiveLayout();
+      if (!dirtyPaper) {
+        [cover, opacity] = paper || [0, 100];
+        adaptiveAuto = !paper || paper[2] === true;
+        if (adaptiveAuto) cover = adaptive ? clamp(1 - adaptive.left / sourceWidth(), 0, 1) : 0;
+        uiChanged = true;
+      }
+    }
     if (operation === 'show') {
       visible = true;
       renderNotes();
       setTool('select');
       rememberSelection();
+    } else if (operation === 'fit') {
+      if (!visible || printing || stroke || erased || drag || dividerDrag || imageImports || pendingEditor) {
+        return { error:'Finish the current annotation before fitting the page' };
+      }
+      fitPaper();
     } else if (operation === 'control' || operation === 'refresh-control') {
       if (!visible || printing) return { error:'Open the annotation paper first' };
       if (operation === 'refresh-control') renderNotes();
@@ -962,11 +1299,16 @@
       detach();
       const root = document.scrollingElement || html();
       scrollTo({left:Math.min(scrollLeft, Math.max(0, root.scrollWidth - root.clientWidth)), top:scrollTop, behavior:'instant'});
-    } else if (operation === 'measure') {
+    } else if (operation === 'measure-remember' && !notes.size) {
+      printing = true;
+      resumeFit = fitLayout;
+      detach();
+      size = { width: innerWidth, height: html().scrollHeight };
+    } else if (operation === 'measure' || operation === 'measure-remember') {
       if (notes.size || cover > 0 || paper) {
         printing = true;
         const style = html().style;
-        frozenWidth = { width:viewportWidth(), grid:bodyWidth(), source:sourceWidth(),
+        frozenWidth = { width:viewportWidth(), grid:bodyWidth(), source:sourceWidth(), paper:paperWidth(),
           value:style.getPropertyValue('width'), priority:style.getPropertyPriority('width') };
         style.setProperty('width', frozenWidth.width + 'px', 'important');
         size = renderNotes();
@@ -981,10 +1323,6 @@
       } else {
         size = { width: innerWidth, height: baseHeight() };
       }
-    } else if (operation === 'measure-source') {
-      printing = true;
-      detach();
-      size = { width: innerWidth, height: html().scrollHeight };
     } else if (operation === 'check-pdf') {
       if (imageReady === 'error' || imageReady === 'waiting' && Date.now() > decodeDeadline) {
         return { error:'Could not render a saved image in the PDF' };
@@ -999,7 +1337,17 @@
       printing = false;
       decodeRun++;
       imageReady = 'ready';
-      if (visible) renderNotes(); else detach();
+      if (visible) {
+        if (resumeFit) {
+          fitLayout = resumeFit;
+          html().setAttribute('data-river-annotation-fit', fitLayout.marker);
+          html().style.setProperty('width', fitLayout.width + 'px', 'important');
+        }
+        adaptiveLayout();
+        if (adaptiveAuto && adaptive) cover = clamp(1 - adaptive.left / sourceWidth(), 0, 1);
+        renderNotes();
+      } else detach();
+      resumeFit = null;
     } else if (operation === 'refresh' && visible) {
       renderNotes();
     } else if (operation === 'poll' && visible && !printing) {

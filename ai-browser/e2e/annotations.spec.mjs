@@ -595,8 +595,8 @@ process.exitCode = await run([['annotation paper exports both the marked-up page
     const [attachment] = fs.readdirSync(attachments);
     const sourcePdf = fs.readFileSync(path.join(attachments, attachment, 'part-01.pdf'));
     assert.match(sourcePdf.toString('latin1'), /https:\/\/example\.test\/last/);
-    assert.doesNotMatch(sourcePdf.toString('latin1'), /\/Subtype\s*\/Image\b/);
-    assert.ok(pdfStreams(sourcePdf).every(stream => !stream.includes('.0902 .1255 .2 RG')));
+    assert.match(sourcePdf.toString('latin1'), /\/Subtype\s*\/Image\s*\/Width\s+73\s*\/Height\s+41\b/);
+    assert.ok(pdfStreams(sourcePdf).some(stream => stream.includes('.0902 .1255 .2 RG')));
     await button('Select');
     for (const [name, content] of [['Text annotation', textNote], ['Image annotation', 'Replaced image caption']]) {
       await page.mouse.click(...center(await card(name, box, content)));

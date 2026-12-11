@@ -38,7 +38,7 @@ impl Store {
         Self::init(Connection::open_in_memory()?, cap)
     }
 
-    fn init(conn: Connection, cap: u32) -> Result<Self, StoreError> {
+    fn init(mut conn: Connection, cap: u32) -> Result<Self, StoreError> {
         conn.busy_timeout(std::time::Duration::from_millis(2_000))?;
         conn.execute_batch(crate::history::SCHEMA)?;
         conn.execute_batch(crate::bookmarks::SCHEMA)?;
@@ -46,8 +46,17 @@ impl Store {
             url TEXT NOT NULL, id TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY (url, id)
         );
         CREATE TABLE IF NOT EXISTS page_paper (
-            url TEXT PRIMARY KEY, cover REAL NOT NULL, opacity INTEGER NOT NULL
+            url TEXT PRIMARY KEY, cover REAL NOT NULL, opacity INTEGER NOT NULL, auto_layout INTEGER NOT NULL DEFAULT 0
         )")?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let has_auto: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('page_paper') WHERE name='auto_layout')",
+            [], |row| row.get(0),
+        )?;
+        if !has_auto {
+            tx.execute("ALTER TABLE page_paper ADD COLUMN auto_layout INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        tx.commit()?;
         Ok(Self {
             conn,
             cap: i64::from(cap.max(1)),
@@ -114,17 +123,17 @@ impl Store {
         rows.collect()
     }
 
-    pub fn page_paper(&self, url: &str) -> rusqlite::Result<Option<(f64, u64)>> {
-        self.conn.query_row("SELECT cover, opacity FROM page_paper WHERE url = ?1", [url], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+    pub fn page_paper(&self, url: &str) -> rusqlite::Result<Option<(f64, u64, bool)>> {
+        self.conn.query_row("SELECT cover, opacity, auto_layout FROM page_paper WHERE url = ?1", [url], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         }).optional()
     }
 
-    pub fn save_page_paper(&self, url: &str, cover: f64, opacity: u64) -> rusqlite::Result<()> {
+    pub fn save_page_paper(&self, url: &str, cover: f64, opacity: u64, auto: bool) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO page_paper (url, cover, opacity) VALUES (?1, ?2, ?3)
-             ON CONFLICT(url) DO UPDATE SET cover=excluded.cover, opacity=excluded.opacity",
-            params![url, cover, opacity],
+            "INSERT INTO page_paper (url, cover, opacity, auto_layout) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(url) DO UPDATE SET cover=excluded.cover, opacity=excluded.opacity, auto_layout=excluded.auto_layout",
+            params![url, cover, opacity, auto],
         )?;
         Ok(())
     }
@@ -209,6 +218,23 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paper_layout_migration_preserves_existing_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE page_paper (
+            url TEXT PRIMARY KEY, cover REAL NOT NULL, opacity INTEGER NOT NULL
+        ); INSERT INTO page_paper VALUES ('https://example.test/', 0.25, 75);").unwrap();
+        drop(conn);
+        let store = Store::open(&path, 100).unwrap();
+        assert_eq!(store.page_paper("https://example.test/").unwrap(), Some((0.25, 75, false)));
+        store.save_page_paper("https://example.test/", 0.1, 50, true).unwrap();
+        drop(store);
+        let store = Store::open(&path, 100).unwrap();
+        assert_eq!(store.page_paper("https://example.test/").unwrap(), Some((0.1, 50, true)));
+    }
 
     #[test]
     fn history_and_bookmarks_share_one_file() {

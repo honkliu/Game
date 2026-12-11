@@ -96,7 +96,7 @@ impl AppState {
 
     fn start_pdf_export(&mut self, mut job: Job) -> Result<(), String> {
         let id = job.id;
-        job.annotated = self.prepare_annotations_for_pdf(id, job.tab, job.document, job.memory.is_none())?;
+        job.annotated = self.prepare_annotations_for_pdf(id, job.tab, job.document, job.memory.is_some())?;
         if !job.annotated {
             let proxy = self.proxy();
             self.live.get(&job.tab).ok_or("The page is not loaded")?.webview

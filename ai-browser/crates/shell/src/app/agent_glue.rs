@@ -263,6 +263,10 @@ impl AppState {
 
     pub(super) fn wv_remember_page(&mut self, req: u64) -> Result<Option<Value>, String> {
         let tab = self.wv_page_target(&json!({}))?;
+        self.remember_page_tab(req, tab)
+    }
+
+    pub(super) fn remember_page_tab(&mut self, req: u64, tab: TabId) -> Result<Option<Value>, String> {
         let page = self.tabs.get(tab).ok_or("There is no active page")?;
         let url = url::Url::parse(&page.url).map_err(|_| "There is no web page to remember")?;
         if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
@@ -271,6 +275,10 @@ impl AppState {
         if page.loading || self.ai.identity.current(tab.0).is_none() {
             return Err("Wait for the page to load before saving it".into());
         }
+        if self.finish_annotation_first(tab, super::annotations::Finish::Remember(req))? {
+            return Ok(None);
+        }
+        let page = self.tabs.get(tab).ok_or("There is no active page")?;
         let live = self.live.get(&tab).ok_or("The page is not loaded")?;
         #[cfg(windows)]
         let (original, viewer) = (live.native_pdf.is_some(), None::<String>);
