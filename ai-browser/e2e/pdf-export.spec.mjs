@@ -20,6 +20,12 @@ process.exitCode = await run([['PDF export and Remember preserve continuous page
     const long = req.url === '/long';
     res.setHeader('content-type', 'text/html');
     res.setHeader('set-cookie', 'pdf_fixture=allowed; HttpOnly; Path=/');
+    if (req.url === '/forced') {
+      res.end('<!doctype html><title>Forced article</title><h1>Start of article</h1>' +
+        '<a href="https://example.test/">Reference</a><div style="height:200px"></div>' +
+        '<div style="break-before:page"><a href="https://example.test/end">End of article</a></div>');
+      return;
+    }
     res.end(`<!doctype html><title>${long ? 'Long article' : 'Tall article'}</title>
       <style>@media print { body { display: none; } }</style>
       <h1>Start of article</h1><a href="https://example.test/">Reference</a>
@@ -30,10 +36,11 @@ process.exitCode = await run([['PDF export and Remember preserve continuous page
     app = await launch({ withProvider: false, debugPort: 9493 });
     const dir = path.join(app.data, 'pdf-downloads');
     await app.invoke('shell_settings', { operation: 'set', key: 'download_dir', value: dir });
-    for (const [route, count] of [['tall', 1], ['long', 2]]) {
+    for (const [route, count] of [['tall', 1], ['forced', 2], ['long', 2]]) {
       await app.invoke('shell_tab', { operation: 'open', url: `http://127.0.0.1:${port}/${route}` });
       const page = await app.pageWith(new RegExp(`/${route}$`));
       await page.waitForLoadState('load');
+      const screenHeight = await page.evaluate(() => Math.max(document.documentElement.scrollHeight, document.body.scrollHeight));
       await app.shell.waitForFunction(url => document.querySelector('#omnibox').value === url, page.url());
       await app.shell.locator('#btn-export-pdf').click();
       await app.shell.waitForFunction(() => {
@@ -50,6 +57,11 @@ process.exitCode = await run([['PDF export and Remember preserve continuous page
         assert.match(pdf, /\/MediaBox\s*\[0\s+0\s+[\d.]+\s+\d{3,}/);
       }
       const first = fs.readFileSync(path.join(dir, files[0])).toString('latin1');
+      if (route === 'forced') {
+        const height = Number(first.match(/\/MediaBox\s*\[0\s+0\s+[\d.]+\s+([\d.]+)/)?.[1]);
+        assert.ok(height <= (screenHeight + 4) * 0.75 + 2,
+          'forced page breaks retain the original page size when retries cannot collapse them');
+      }
       if (route === 'tall') original = Buffer.from(first, 'latin1');
       assert.match(first, /https:\/\/example\.test\/\)/, 'screen content, including its link, is preserved');
       const last = fs.readFileSync(path.join(dir, files.at(-1))).toString('latin1');
@@ -107,7 +119,7 @@ process.exitCode = await run([['PDF export and Remember preserve continuous page
     const history = await app.pageWith(/\/ui\/$/);
     await history.goto(new URL(`/ui/?document=${hit.document_id}&source=${encodeURIComponent(hit.source)}`, service.url).href);
     assert.equal(await history.getByRole('link', { name: 'Open PDF', exact: true }).getAttribute('href'), originalLink);
-    assert.equal(fs.readdirSync(dir).length, 3, 'Remember does not write to Downloads');
+    assert.equal(fs.readdirSync(dir).length, 5, 'Remember does not write to Downloads');
   } finally {
     try { await app?.close(); } finally { server.close(); }
   }

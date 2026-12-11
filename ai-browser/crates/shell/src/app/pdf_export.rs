@@ -22,6 +22,8 @@ pub enum Event {
     MeasureFailed(String),
     #[cfg(windows)]
     ScreenMedia(Result<String, String>),
+    #[cfg(windows)]
+    Inspected(Result<(Vec<u8>, usize), String>),
     Rendered(Result<Vec<u8>, String>),
     Written(Result<Vec<PathBuf>, String>),
     Timeout,
@@ -41,6 +43,10 @@ pub(super) struct Job {
     annotated: bool,
     #[cfg(windows)]
     media_changed: bool,
+    #[cfg(windows)]
+    print_height: f64,
+    #[cfg(windows)]
+    best_render: Option<(usize, Vec<u8>)>,
     #[cfg(target_os = "macos")]
     parts: Vec<Vec<u8>>,
 }
@@ -86,6 +92,10 @@ impl AppState {
             width: 0.0, height: 0.0, writing: false, annotated: false,
             #[cfg(windows)]
             media_changed: false,
+            #[cfg(windows)]
+            print_height: 0.0,
+            #[cfg(windows)]
+            best_render: None,
             #[cfg(target_os = "macos")]
             parts: Vec::new(),
         };
@@ -134,6 +144,10 @@ impl AppState {
                 width: 0.0, height: 0.0, writing: false, annotated: false,
                 #[cfg(windows)]
                 media_changed: false,
+                #[cfg(windows)]
+                print_height: 0.0,
+                #[cfg(windows)]
+                best_render: None,
                 #[cfg(target_os = "macos")]
                 parts: Vec::new(),
             };
@@ -180,6 +194,29 @@ impl AppState {
             Event::Measured(raw) => self.pdf_export_measured(&mut job, &raw),
             #[cfg(windows)]
             Event::ScreenMedia(result) => result.and_then(|_| self.pdf_export_render(&job)),
+            #[cfg(windows)]
+            Event::Inspected(result) => result.and_then(|(bytes, pages)| {
+                // Printing at the paper width can make a responsive page taller.
+                // Bound retries and retain the best result when breaks are intentional.
+                let retry_limit = (job.height * 3.0).min(MAX_PAGE_PIXELS);
+                if pages > 1 {
+                    if job.best_render.as_ref().is_none_or(|(best, _)| pages < *best) {
+                        job.best_render = Some((pages, bytes));
+                    }
+                    if job.print_height < retry_limit {
+                        job.print_height = (job.print_height * 1.25)
+                            .max(job.print_height + 256.0)
+                            .min(retry_limit);
+                        self.pdf_export_render(&job)
+                    } else {
+                        let (_, best) = job.best_render.take().ok_or("The browser returned no PDF")?;
+                        self.pdf_export_save(&mut job, vec![best])
+                    }
+                } else {
+                    job.best_render = None;
+                    self.pdf_export_save(&mut job, vec![bytes])
+                }
+            }),
             Event::Rendered(result) => {
                 result.and_then(|bytes| self.pdf_export_rendered(&mut job, bytes))
             }
@@ -220,6 +257,7 @@ impl AppState {
             .ok_or("The page is too tall to export in one operation")?;
         #[cfg(windows)]
         {
+            job.print_height = (job.height + 2.0).min(MAX_PAGE_PIXELS);
             let proxy = self.proxy();
             let id = job.id;
             let webview = &self
@@ -272,7 +310,18 @@ impl AppState {
     }
 
     fn pdf_export_rendered(&self, job: &mut Job, bytes: Vec<u8>) -> Result<(), String> {
-        self.pdf_export_restore_media(job);
+        #[cfg(windows)]
+        if job.print_height < MAX_PAGE_PIXELS || job.best_render.is_some() {
+            let proxy = self.proxy();
+            let id = job.id;
+            std::thread::Builder::new().name("pdf-inspect".into()).spawn(move || {
+                let result = lopdf::Document::load_mem(&bytes)
+                    .map_err(|_| "The browser returned an invalid PDF".to_string())
+                    .map(|pdf| (bytes, pdf.get_pages().len()));
+                let _ = proxy.send_event(AppMessage::PdfExport(id, Event::Inspected(result)));
+            }).map_err(|error| error.to_string())?;
+            return Ok(());
+        }
         #[cfg(target_os = "macos")]
         let bytes = {
             job.parts.push(bytes);
@@ -283,6 +332,11 @@ impl AppState {
         };
         #[cfg(windows)]
         let bytes = vec![bytes];
+        self.pdf_export_save(job, bytes)
+    }
+
+    fn pdf_export_save(&self, job: &mut Job, bytes: Vec<Vec<u8>>) -> Result<(), String> {
+        self.pdf_export_restore_media(job);
         let directory = job.directory.clone();
         let title = job.title.clone();
         let memory = job.memory.is_some();
@@ -371,7 +425,7 @@ fn render(
             .cast::<ICoreWebView2Environment6>()?;
         let settings = env.CreatePrintSettings()?;
         settings.SetPageWidth(job.width / CSS_PIXELS_PER_INCH)?;
-        settings.SetPageHeight((job.height + 2.0).min(MAX_PAGE_PIXELS) / CSS_PIXELS_PER_INCH)?;
+        settings.SetPageHeight(job.print_height / CSS_PIXELS_PER_INCH)?;
         settings.SetScaleFactor(1.0)?;
         settings.SetMarginTop(0.0)?;
         settings.SetMarginRight(0.0)?;
