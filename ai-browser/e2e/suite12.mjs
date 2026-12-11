@@ -238,10 +238,10 @@ try {
         window.__findResults = [];
         window.__shell.on('find.result', result => window.__findResults.push(result));
       });
-      assert.deepEqual(await app.shell.evaluate(() => {
+      assert.equal(await app.shell.evaluate(() => {
         const input = document.querySelector('#find-input');
-        return [input.previousElementSibling.id, input.nextElementSibling.id];
-      }), ['btn-ai', 'btn-downloads']);
+        return input === document.querySelector('.header').lastElementChild;
+      }), true);
       assert.equal(await app.shell.locator('#find-bar, #find-case, #find-word, #find-all, #find-next, #find-prev').count(), 0);
       const bounds = await nativeHitBounds(app.shell, '#find-input', app.child.pid);
       assert.deepEqual([bounds.x, bounds.y, bounds.w, bounds.h], [0, 0, bounds.clientW, bounds.clientH]);

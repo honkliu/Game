@@ -42,10 +42,219 @@ import { bridge } from './sidebar/mcp.js';
   }
 
   function closeOverlay() {
+    annotationEditorEvents?.abort();
+    finishAnnotation = undefined;
     root.className = 'overlay-root is-transparent';
     root.innerHTML = '';
     paletteRows = [];
   }
+
+  let finishAnnotation, annotationEditorEvents;
+  function openAnnotation({ text, existing, kind, image, session }) {
+    annotationEditorEvents?.abort();
+    const inline = kind !== 'image';
+    root.className = inline ? 'overlay-root is-transparent is-inline-annotation' : 'overlay-root';
+    root.innerHTML = `
+      <form class="annotation-editor" aria-label="Annotation note">
+        <button type="button" class="annotation-move-handle" aria-label="Move annotation" title="Drag to move" hidden></button>
+        <button type="button" class="annotation-width-handle" aria-label="Resize annotation" title="Drag to change text width" hidden></button>
+        <img class="annotation-preview" alt="Annotation image" hidden>
+        <textarea aria-label="Note" maxlength="16000" rows="3"></textarea>
+        <input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" hidden>
+        <span role="alert" hidden></span>
+        <div class="annotation-actions">
+          <button type="button" class="text-btn" data-delete>Delete</button>
+          <button type="button" class="text-btn" data-image>Replace image</button>
+          <button type="button" class="text-btn" data-cancel>Cancel</button>
+          <button type="submit" class="text-btn">Save</button>
+        </div>
+      </form>`;
+    const form = root.querySelector('form');
+    const input = form.querySelector('textarea');
+    const remove = form.querySelector('[data-delete]');
+    const error = form.querySelector('[role=alert]');
+    const preview = form.querySelector('img');
+    const picker = form.querySelector('input');
+    const pick = form.querySelector('[data-image]');
+    const save = form.querySelector('[type=submit]');
+    form.classList.toggle('annotation-inline', inline);
+    if (inline) form.querySelector('.annotation-actions').hidden = true;
+    const message = value => { error.textContent = value; error.hidden = !value; };
+    const show = value => {
+      preview.src = value;
+      preview.hidden = false;
+      pick.textContent = 'Replace image';
+      input.setAttribute('aria-label', 'Caption');
+      input.placeholder = 'Add a caption…';
+    };
+    if (kind === 'image' && image) show(image);
+    input.value = text || '';
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    remove.hidden = !existing;
+    let saving = false, preparing = false, replacement, finishAfterLoad = false;
+    const load = async file => {
+      if (!file || preparing || saving) return;
+      preparing = save.disabled = true;
+      message('');
+      try {
+        replacement = await globalThis.__riverAnnotationImage(file);
+        show(replacement.image);
+      } catch (failure) {
+        message(failure.message || String(failure));
+      } finally {
+        preparing = save.disabled = false;
+        if (finishAfterLoad) finish(true);
+      }
+    };
+    pick.addEventListener('click', () => picker.click());
+    picker.addEventListener('change', () => { void load(picker.files[0]); picker.value = ''; });
+    if (!inline) form.addEventListener('paste', event => {
+      const file = [...event.clipboardData.files].find(file => file.type.startsWith('image/'));
+      if (file) { event.preventDefault(); void load(file); }
+    });
+    let timer, pending = Promise.resolve(), composing = false;
+    const submit = (args, draft = false) => {
+      if (preparing) return;
+      if (!draft) {
+        if (saving) return;
+        saving = true;
+        clearTimeout(timer);
+      }
+      pending = pending.then(async () => {
+        if (!form.isConnected) return;
+        try {
+          await invoke('shell_ui', { operation:'shortcut', name:'annotation_commit', args:{ ...args, session, draft } });
+          message('');
+        } catch (failure) {
+          message(failure.message || String(failure));
+        } finally {
+          if (!draft) saving = false;
+        }
+      });
+    };
+    form.addEventListener('submit', event => { event.preventDefault(); void submit({ text: input.value, ...replacement }); });
+    let finishAfterComposition = false;
+    const finish = (blur = false) => {
+      if (preparing) { finishAfterLoad = true; return; }
+      if (composing) { finishAfterComposition = true; return; }
+      submit({ text:input.value, ...replacement, blur });
+    };
+    finishAnnotation = () => {
+      if (composing) {
+        input.blur();
+        if (composing) {
+          setTimeout(() => {
+            if (!form.isConnected) return;
+            composing = false;
+            finish(true);
+          }, 0);
+          return;
+        }
+      }
+      finish(true);
+    };
+    if (inline) {
+      const moveHandle = form.querySelector('.annotation-move-handle');
+      moveHandle.hidden = false;
+      let moveDrag, moveSequence = 0;
+      moveHandle.addEventListener('pointerdown', event => {
+        if (!event.isTrusted || event.button !== 0 || moveDrag) return;
+        event.preventDefault();
+        moveHandle.setPointerCapture(event.pointerId);
+        moveDrag = {id:event.pointerId, x:event.screenX, y:event.screenY,
+          startX:event.clientX, startY:event.clientY, sequence:++moveSequence};
+      });
+      moveHandle.addEventListener('pointermove', event => {
+        if (!event.isTrusted || moveDrag?.id !== event.pointerId) return;
+        const moveX = Math.round(event.screenX - moveDrag.x);
+        const moveY = Math.round(event.screenY - moveDrag.y);
+        if (!moveX && !moveY) return;
+        moveDrag.x += moveX;
+        moveDrag.y += moveY;
+        const {startX, startY, sequence} = moveDrag;
+        pending = pending.then(() => invoke('shell_ui', {
+          operation:'shortcut', name:'annotation_fit',
+          args:{session,moveX,moveY,moveStartX:startX,moveStartY:startY,moveSequence:sequence},
+        })).catch(failure => message(failure.message || String(failure)));
+      });
+      for (const eventName of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+        moveHandle.addEventListener(eventName, event => {
+          if (moveDrag?.id === event.pointerId) moveDrag = null;
+        });
+      }
+      const handle = form.querySelector('.annotation-width-handle');
+      handle.hidden = false;
+      const resize = size => void invoke('shell_ui', {
+        operation:'shortcut', name:'annotation_fit', args:{session,...size},
+      }).catch(() => {});
+      let drag;
+      handle.addEventListener('pointerdown', event => {
+        if (!event.isTrusted || event.button !== 0 || drag) return;
+        event.preventDefault();
+        handle.setPointerCapture(event.pointerId);
+        drag = {id:event.pointerId, x:event.screenX, width:innerWidth, requested:innerWidth};
+      });
+      const resizeFromPointer = event => {
+        if (drag?.id !== event.pointerId) return;
+        const width = Math.max(96, Math.round(drag.width + event.screenX - drag.x));
+        if (width === drag.requested) return;
+        drag.requested = width;
+        resize({width});
+      };
+      handle.addEventListener('pointermove', resizeFromPointer);
+      handle.addEventListener('pointerup', event => {
+        resizeFromPointer(event);
+        if (drag?.id === event.pointerId) drag = null;
+      });
+      handle.addEventListener('lostpointercapture', event => {
+        if (drag?.id === event.pointerId) drag = null;
+      });
+      let fittedHeight;
+      const fit = () => {
+        const scroll = input.scrollTop;
+        input.style.flex = 'none';
+        input.style.height = '0';
+        const height = Math.max(54, Math.min(650, input.scrollHeight + 2));
+        input.style.removeProperty('height');
+        input.style.removeProperty('flex');
+        input.scrollTop = scroll;
+        if (fittedHeight !== height) {
+          fittedHeight = height;
+          resize({height});
+        }
+      };
+      const autosave = () => {
+        fit();
+        clearTimeout(timer);
+        if (!composing) timer = setTimeout(() => { if (!saving) submit({text:input.value}, true); }, 140);
+      };
+      input.addEventListener('compositionstart', () => { composing = true; clearTimeout(timer); });
+      input.addEventListener('compositionend', () => {
+        composing = false;
+        if (finishAfterComposition) finish(true); else autosave();
+      });
+      input.addEventListener('input', autosave);
+      const finishOnBlur = () => {
+        if (form.isConnected) finish(true);
+      };
+      annotationEditorEvents = new AbortController();
+      window.addEventListener('blur', finishOnBlur, {signal:annotationEditorEvents.signal});
+      window.addEventListener('resize', fit, {signal:annotationEditorEvents.signal});
+    }
+    input.addEventListener('keydown', event => {
+      if (event.isComposing || composing) return;
+      if (inline && (event.key === 'Escape' || event.key === 'Tab') ||
+          event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        finish();
+      }
+    });
+    remove.addEventListener('click', () => void submit({ delete: true }));
+    form.querySelector('[data-cancel]').addEventListener('click', () => invoke('shell_ui', { operation: 'overlay_close_top' }));
+  }
+  on('annotation.finish', () => finishAnnotation?.());
 
   let seq = 0;
   async function queryPalette(text) {
@@ -835,6 +1044,7 @@ import { bridge } from './sidebar/mcp.js';
     else if (p.kind === 'toolbar') openToolbar();
     else if (p.kind === 'card') openAsk(true);
   });
+  on('annotation.edit', openAnnotation);
 
   on('shell.focus_palette', (p) => openPalette((p && p.prefill) || '> '));
 

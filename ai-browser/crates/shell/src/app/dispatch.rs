@@ -365,14 +365,30 @@ impl AppState {
 
             ("shell_ui", "shortcut") => {
                 let name = p.get("name").and_then(Value::as_str).unwrap_or("");
-                if matches!(name, "remember_page" | "export_pdf") {
+                if matches!(name, "annotation_commit" | "annotation_fit") {
+                    if self.wv_api_caller().surface != Some(Surface::Overlay) {
+                        return Err("This command is only available from the note editor".into());
+                    }
+                    return if name == "annotation_fit" {
+                        self.wv_annotation_fit(&p["args"])
+                    } else {
+                        self.wv_annotation_commit(&p["args"])
+                    };
+                }
+                if name == "annotation_tool" {
+                    if self.wv_api_caller().surface != Some(Surface::Shell) {
+                        return Err("This command is only available from the annotation ribbon".into());
+                    }
+                    return self.wv_annotation_control(self.api.current, &p["args"]);
+                }
+                if matches!(name, "remember_page" | "export_pdf" | "annotation_toggle") {
                     if self.wv_api_caller().surface != Some(Surface::Shell) {
                         return Err("This command is only available from the address bar".into());
                     }
-                    return if name == "remember_page" {
-                        self.wv_remember_page(self.api.current)
-                    } else {
-                        self.wv_export_pdf(self.api.current)
+                    return match name {
+                        "remember_page" => self.wv_remember_page(self.api.current),
+                        "export_pdf" => self.wv_export_pdf(self.api.current),
+                        _ => self.wv_annotations_toggle(self.api.current),
                     };
                 }
                 let args = p.get("args").cloned().unwrap_or(Value::Null);

@@ -19,6 +19,7 @@ const MEASURE: &str = r#"JSON.stringify({
 
 pub enum Event {
     Measured(String),
+    MeasureFailed(String),
     #[cfg(windows)]
     ScreenMedia(Result<String, String>),
     Rendered(Result<Vec<u8>, String>),
@@ -37,18 +38,32 @@ pub(super) struct Job {
     width: f64,
     height: f64,
     writing: bool,
+    annotated: bool,
     #[cfg(windows)]
     media_changed: bool,
     #[cfg(target_os = "macos")]
     parts: Vec<Vec<u8>>,
 }
 
+impl Job {
+    pub(super) fn matches_annotation(&self, id: u64, tab: TabId, document: DocumentKey) -> bool {
+        self.id == id && self.tab == tab && self.document == document && self.annotated
+    }
+}
+
 impl AppState {
     pub(super) fn wv_export_pdf(&mut self, id: u64) -> Result<Option<Value>, String> {
+        let tab = self.wv_page_target(&json!({}))?;
+        self.export_pdf_tab(id, tab)
+    }
+
+    pub(super) fn export_pdf_tab(&mut self, id: u64, tab: TabId) -> Result<Option<Value>, String> {
         if self.pdf_export.is_some() {
             return Err("A PDF export is already running".into());
         }
-        let tab = self.wv_page_target(&json!({}))?;
+        if self.finish_annotation_first(tab, super::annotations::Finish::Export(id))? {
+            return Ok(None);
+        }
         let page = self.tabs.get(tab).ok_or("There is no active page")?;
         if page.loading {
             return Err("Wait for the page to load before exporting".into());
@@ -68,7 +83,7 @@ impl AppState {
         let job = Job {
             id, tab, document, url: page.url.clone(), title: page.display_title(),
             directory: PathBuf::from(self.download_dir()), memory: None,
-            width: 0.0, height: 0.0, writing: false,
+            width: 0.0, height: 0.0, writing: false, annotated: false,
             #[cfg(windows)]
             media_changed: false,
             #[cfg(target_os = "macos")]
@@ -79,14 +94,17 @@ impl AppState {
         Ok(None)
     }
 
-    fn start_pdf_export(&mut self, job: Job) -> Result<(), String> {
+    fn start_pdf_export(&mut self, mut job: Job) -> Result<(), String> {
         let id = job.id;
-        let proxy = self.proxy();
-        self.live.get(&job.tab).ok_or("The page is not loaded")?.webview
-            .evaluate_script_with_callback(MEASURE, move |raw| {
-                let _ = proxy.send_event(AppMessage::PdfExport(id, Event::Measured(raw)));
-            })
-            .map_err(|error| error.to_string())?;
+        job.annotated = self.prepare_annotations_for_pdf(id, job.tab, job.document, job.memory.is_none())?;
+        if !job.annotated {
+            let proxy = self.proxy();
+            self.live.get(&job.tab).ok_or("The page is not loaded")?.webview
+                .evaluate_script_with_callback(MEASURE, move |raw| {
+                    let _ = proxy.send_event(AppMessage::PdfExport(id, Event::Measured(raw)));
+                })
+                .map_err(|error| error.to_string())?;
+        }
         self.pdf_export = Some(job);
         let proxy = self.proxy();
         std::thread::spawn(move || {
@@ -113,7 +131,7 @@ impl AppState {
             let mut active = Job {
                 id, tab, document, url: page.url.clone(), title: page.display_title(),
                 directory: stage.path().to_owned(), memory: Some((params.clone(), stage)),
-                width: 0.0, height: 0.0, writing: false,
+                width: 0.0, height: 0.0, writing: false, annotated: false,
                 #[cfg(windows)]
                 media_changed: false,
                 #[cfg(target_os = "macos")]
@@ -157,6 +175,7 @@ impl AppState {
                 return;
             }
             Event::Timeout => Err("PDF export timed out".into()),
+            Event::MeasureFailed(error) => Err(error),
             _ if !self.pdf_export_current(&job) => Err("The page changed during PDF export".into()),
             Event::Measured(raw) => self.pdf_export_measured(&mut job, &raw),
             #[cfg(windows)]
@@ -281,6 +300,9 @@ impl AppState {
     }
 
     fn pdf_export_finished(&mut self, job: Job, result: Result<Vec<PathBuf>, String>) {
+        if job.annotated {
+            self.restore_annotations_after_pdf(job.tab, job.document);
+        }
         if let Some((params, stage)) = job.memory {
             match result {
                 Ok(paths) => self.remember_pdf_ready(job.id, params, Some((stage, paths.len())), None),

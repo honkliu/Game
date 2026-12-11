@@ -46,6 +46,7 @@ use crate::tabs::{self, Group, GroupColor, GroupId, Tab, TabId, TabSet};
 use crate::ui;
 
 mod agent_glue;
+mod annotations;
 mod discussion;
 mod api;
 mod dispatch;
@@ -91,6 +92,7 @@ fn trim_downloads(list: &mut Vec<Download>) {
 
 struct LiveTab {
     webview: WebView,
+    annotations: annotations::View,
     pdf: crate::pdf::PdfSession,
     #[cfg(windows)]
     native_pdf: Option<crate::native_pdf::Session>,
@@ -144,6 +146,7 @@ pub struct AppState {
     files: std::sync::Arc<crate::files::FileService>,
     file_jobs: usize,
     pdf_export: Option<pdf_export::Job>,
+    annotation_editor: Option<annotations::Editor>,
     remember_pdf_staging: HashMap<u64, tempfile::TempDir>,
     tabs: TabSet,
     groups: Vec<Group>,
@@ -287,6 +290,8 @@ pub enum AppMessage {
     ApiEvalDone(u64, String),
     DevtoolsDone(u64, Result<String, String>),
     PdfExport(u64, pdf_export::Event),
+    Annotation(TabId, ai_platform_contract::identity::DocumentKey, annotations::Action, annotations::Event),
+    AnnotationPdfReady(TabId, ai_platform_contract::identity::DocumentKey, u64),
     #[cfg(target_os = "macos")]
     RememberPdfPoll(u64),
     /// The active page's content was read for an agent job (None: it could not be, or
@@ -343,6 +348,7 @@ impl AppState {
             "zoom": t.zoom,
             "can_go_back": t.can_go_back,
             "can_go_forward": t.can_go_forward,
+            "annotation_visible": self.annotations_visible(t.id),
             "active": Some(t.id) == self.active,
             // The canvas on screen is "selected" in the rail even though its focused
             // cell, not the canvas, is `active` (the omnibox follows the cell).
@@ -941,6 +947,7 @@ impl AppState {
     // ---- 3. panels ------------------------------------------------------
 
     fn set_panel(&mut self, panel: Panel) {
+        self.annotation_editor = None;
         self.panel = panel;
         if panel != Panel::History {
             self.overlay_rect = if self.overlay_rect == Overlay::Palette {
@@ -965,12 +972,9 @@ impl AppState {
     }
 
     fn wv_ui_palette_open(&mut self) {
+        self.annotation_editor = None;
         let l = layout::compute(
-            self.viewport().0,
-            self.viewport().1,
-            self.settings.tabs(),
-            self.panel,
-            Overlay::Palette,
+            self.viewport().0, self.viewport().1, self.settings.tabs(), self.panel, Overlay::Palette,
         );
         self.overlay_rect = Overlay::Palette;
         if let Some(ov) = self.overlay.as_ref() {
@@ -987,12 +991,11 @@ impl AppState {
     }
 
     fn open_dropdown(&mut self, x: i32, y: i32, w: i32) {
+        if self.annotation_editor.is_some() {
+            return;
+        }
         let l = layout::compute(
-            self.viewport().0,
-            self.viewport().1,
-            self.settings.tabs(),
-            self.panel,
-            Overlay::Dropdown { x, y, w },
+            self.viewport().0, self.viewport().1, self.settings.tabs(), self.panel, Overlay::Dropdown { x, y, w },
         );
         self.overlay_rect = Overlay::Dropdown { x, y, w };
         if let Some(ov) = self.overlay.as_ref() {
@@ -1007,14 +1010,22 @@ impl AppState {
     }
 
     fn wv_ui_overlay_close(&mut self) {
+        self.close_annotation_overlay(true);
+    }
+
+    fn close_annotation_overlay(&mut self, focus_page: bool) {
+        let unfinished = self.annotation_editor.take().and_then(|editor| editor.finish);
         self.overlay_rect = Overlay::Closed;
         if let Some(ov) = self.overlay.as_ref() {
             let _ = ov.set_visible(false);
             let _ = ov.set_bounds(layout::rect(0, 0, 0, 0));
         }
         self.emit_raw("overlay", "overlay.state", json!({ "open": false }));
+        if let Some(req) = unfinished {
+            self.wv_reply_err(req.request(), "The annotation editor was closed");
+        }
         // §3.6: focus returns to the page.
-        if let Some(id) = self.active {
+        if let Some(id) = self.active.filter(|_| focus_page) {
             if let Some(live) = self.live.get(&id) {
                 let _ = live.webview.focus();
             }
@@ -1763,6 +1774,7 @@ impl AppState {
                 }
                 self.live.insert(id, LiveTab {
                     webview: wv, pdf, pending_scroll: (tab.scroll_y > 0.0).then_some(tab.scroll_y),
+                    annotations: Default::default(),
                     #[cfg(windows)]
                     native_pdf: None,
                     last_used: Instant::now(), lifecycle_known: false, editing: false, playing: false,
@@ -1936,6 +1948,7 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
         files: Default::default(),
         file_jobs: 0,
         pdf_export: None,
+        annotation_editor: None,
         remember_pdf_staging: HashMap::new(),
         tabs: TabSet::new(),
         groups: Vec::new(),
@@ -2247,11 +2260,22 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
     }
 
     let window_id = shared.borrow().window_id;
+    let mut next_annotation_poll = Instant::now();
 
     event_loop.run(move |event, _target, control_flow| {
         #[cfg(target_os = "macos")]
         let _keep_native_events = &native_events;
-        *control_flow = ControlFlow::WaitUntil(Instant::now() + TICK);
+        let now = Instant::now();
+        let annotations_active = {
+            let s = shared.borrow();
+            s.active.is_some_and(|tab| s.annotations_visible(tab))
+        };
+        *control_flow = ControlFlow::WaitUntil(if annotations_active { next_annotation_poll } else { now + TICK });
+        if annotations_active && now >= next_annotation_poll {
+            next_annotation_poll = now + Duration::from_millis(24);
+            *control_flow = ControlFlow::WaitUntil(next_annotation_poll);
+            shared.borrow_mut().annotation_input_tick();
+        }
         match event {
             #[cfg(target_os = "macos")]
             Event::Reopen { .. } => {
@@ -2372,6 +2396,12 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
             Event::UserEvent(AppMessage::PdfExport(id, event)) => {
                 shared.borrow_mut().wv_pdf_export_event(id, event);
             }
+            Event::UserEvent(AppMessage::Annotation(tab, document, action, event)) => {
+                shared.borrow_mut().annotation_event(tab, document, action, event);
+            }
+            Event::UserEvent(AppMessage::AnnotationPdfReady(tab, document, req)) => {
+                shared.borrow_mut().annotation_pdf_ready(tab, document, req);
+            }
             #[cfg(target_os = "macos")]
             Event::UserEvent(AppMessage::RememberPdfPoll(job)) => shared.borrow_mut().remember_pdf_poll(job),
             Event::UserEvent(AppMessage::AgentJob(id, raw)) => {
@@ -2448,6 +2478,7 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
             }
             Event::UserEvent(AppMessage::Flush) => {
                 let mut s = shared.borrow_mut();
+                s.annotation_tick();
                 s.ai_tick();
                 s.wv_api_prune();
                 s.lifecycle_tick();
@@ -2765,6 +2796,7 @@ impl AppState {
 impl AppState {
     /// A page webview committed a navigation.
     fn on_navigation(&mut self, id: TabId, url: &str) {
+        self.annotation_navigation(id);
         if let Some(live) = self.live.get_mut(&id) {
             live.pdf.cancel();
             #[cfg(windows)]

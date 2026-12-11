@@ -1,7 +1,7 @@
 //! History and bookmarks share one SQLite database. Omnibox searches use a
 //! read-only worker connection so history size cannot block native input.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
 use crate::bookmarks::Bookmark;
@@ -42,6 +42,12 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_millis(2_000))?;
         conn.execute_batch(crate::history::SCHEMA)?;
         conn.execute_batch(crate::bookmarks::SCHEMA)?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS page_notes (
+            url TEXT NOT NULL, id TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY (url, id)
+        );
+        CREATE TABLE IF NOT EXISTS page_paper (
+            url TEXT PRIMARY KEY, cover REAL NOT NULL, opacity INTEGER NOT NULL
+        )")?;
         Ok(Self {
             conn,
             cap: i64::from(cap.max(1)),
@@ -66,6 +72,61 @@ impl Store {
 
     pub fn history_count(&self) -> Result<i64, StoreError> {
         crate::history::count(&self.conn)
+    }
+
+    pub fn page_notes(&self, url: &str) -> rusqlite::Result<Vec<serde_json::Value>> {
+        let mut query = self.conn.prepare("SELECT note FROM page_notes WHERE url = ?1 ORDER BY id")?;
+        let rows = query.query_map([url], |row| row.get::<_, String>(0))?;
+        let mut notes = Vec::new();
+        for row in rows {
+            let row = row?;
+            if let Ok(note) = serde_json::from_str(&row) {
+                notes.push(note);
+            }
+        }
+        Ok(notes)
+    }
+
+    pub fn save_page_notes(&mut self, url: &str, changes: &[(String, Option<String>)]) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        for (id, note) in changes {
+            if let Some(note) = note {
+                tx.execute(
+                    "INSERT INTO page_notes (url,id,note) VALUES (?1,?2,?3)
+                     ON CONFLICT(url,id) DO UPDATE SET note=excluded.note",
+                    params![url, id, note],
+                )?;
+            } else {
+                tx.execute("DELETE FROM page_notes WHERE url=?1 AND id=?2", params![url, id])?;
+            }
+        }
+        tx.commit()
+    }
+
+    pub fn page_note_usage(
+        &self,
+        url: &str,
+    ) -> rusqlite::Result<std::collections::HashMap<String, usize>> {
+        let mut query = self
+            .conn
+            .prepare("SELECT id, length(CAST(note AS BLOB)) FROM page_notes WHERE url = ?1")?;
+        let rows = query.query_map([url], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn page_paper(&self, url: &str) -> rusqlite::Result<Option<(f64, u64)>> {
+        self.conn.query_row("SELECT cover, opacity FROM page_paper WHERE url = ?1", [url], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        }).optional()
+    }
+
+    pub fn save_page_paper(&self, url: &str, cover: f64, opacity: u64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO page_paper (url, cover, opacity) VALUES (?1, ?2, ?3)
+             ON CONFLICT(url) DO UPDATE SET cover=excluded.cover, opacity=excluded.opacity",
+            params![url, cover, opacity],
+        )?;
+        Ok(())
     }
 
     pub fn recent(&self, limit: usize) -> Result<Vec<HistoryEntry>, StoreError> {

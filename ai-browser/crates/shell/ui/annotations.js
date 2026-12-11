@@ -1,0 +1,1032 @@
+(() => {
+  if (globalThis.__riverPaper) return;
+  const MAX_Y = 700000;
+  const MAX_NOTES = 200;
+  let host, sheet, marks, margin, surface, resize, divider;
+  let pageZoom = 1, cover = 0, opacity = 100, dirtyPaper, dividerDrag;
+  let visible = false, printing = false, frozenWidth, paperOverflow, drag, pendingEditor, selected, activeUrl;
+  let notes = new Map(), dirty = new Map(), cards = new Map(), ranges = new Map(), media = new Map();
+  const displayed = new Map(), imageDecodes = new WeakMap();
+  let selectedCardId;
+  let decodeRun = 0, decodeDeadline = 0, lastOrder = 0;
+  const encoder = new TextEncoder();
+  let tool = 'select', stroke, erased, hover, sequence = 0, imageImports = 0, imageReady = 'ready';
+  let frameStyle, imageImportRun = 0;
+  let color = '#172033', weight = 2, status = '', saveError = '', uiChanged = true, press, pageClicked = false;
+  const tip = { set textContent(value) { status = value; uiChanged = true; } };
+  let queued = false, anchorRefresh = 0;
+  const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+  const html = () => document.documentElement;
+  const viewportWidth = () => frozenWidth?.width || html().clientWidth || innerWidth;
+  // CSS pixels are already zoomed by the WebView; keep the note coordinate grid
+  // stable as the responsive webpage's viewport changes under native zoom.
+  const bodyWidth = () => frozenWidth?.grid || Math.round(viewportWidth() * pageZoom);
+  const sourceWidth = () => frozenWidth?.source || Math.max(viewportWidth(), document.body.scrollWidth);
+  const paperWidth = () => sourceWidth() + bodyWidth() * 0.3;
+  const key = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
+  const paperStyle = `
+    :host { all: initial; position:absolute!important; top:0!important; left:0!important;
+      width:0!important; height:0!important; z-index:2147483647!important; pointer-events:none!important; }
+    * { box-sizing:border-box; }
+    .sheet { position:absolute; top:0; left:0; }
+    .margin { position:absolute; top:0; bottom:0; background:#fffdf4; border-left:1px solid #d5cda9; pointer-events:auto; }
+    .divider { position:absolute; z-index:2; width:24px; height:37px; transform:translateX(-50%);
+      border:1px solid #b5a16f; border-radius:6px; background:#fffdf4; color:#574724;
+      font:600 16px system-ui,sans-serif; padding:0; cursor:ew-resize; pointer-events:auto; touch-action:none; }
+    .surface { position:absolute; inset:0; pointer-events:none; }
+    .surface.active { pointer-events:auto; cursor:crosshair; touch-action:none; }
+    .surface.active ~ .note, .surface.active ~ .note * { pointer-events:none; }
+    .mark { position:absolute; background:#ffd54b73; border-radius:2px; }
+    .mark.underline { background:none; border-bottom:2px solid #c47911; }
+    .note { position:absolute; padding:7px 10px 8px; border:1px solid #d5ba69; border-radius:4px;
+      background:#fff1b1; color:#272417; font:14px/1.35 system-ui,sans-serif; white-space:pre-wrap;
+      overflow-wrap:anywhere; pointer-events:auto; cursor:default; touch-action:none; }
+    .note.ink { background:none; border-color:transparent; padding:0; }
+    .note.text { background:rgb(246 248 250 / 90%); border-color:transparent; border-radius:0; color:#242424; }
+    .note.text:is(:hover,:focus-within,.is-selected) { border-color:#a5b9ce; }
+    .note.ink svg { display:block; width:100%; height:100%; overflow:visible; pointer-events:none; }
+    .note.image canvas { display:block; width:100%; height:auto; pointer-events:none; }
+    :host(.selecting) .note:is(.image,.ink) { cursor:move; }
+    :host(.selecting) .note:is(.image,.ink):focus-within { outline:1px solid #737373; }
+    .note:focus-visible { outline:2px solid #386fd4; }
+    .quote { color:#69572e; font-size:11px; border-left:2px solid #b99847;
+      padding-left:5px; margin-bottom:4px; max-height:3em; overflow:hidden; }
+    .note-text { min-height:1em; }
+    .grip, .corner, .object-corner { position:absolute; display:none; padding:0;
+      width:22px; height:22px; z-index:1; color:#274270; background:#fff; }
+    .grip { top:-10px; left:5px; cursor:grab; }
+    .corner { right:-8px; bottom:-8px; cursor:nwse-resize; }
+    .note.text > :is(.grip,.corner) { top:-12px; bottom:auto; height:12px;
+      padding:0; border:1px solid #a5b9ce; border-radius:0; background:linear-gradient(#edf5fc,#d6e8f7); }
+    .note.text > .grip { left:-1px; right:14px; width:auto; }
+    .note.text > .grip::after { content:''; display:block; width:24px; height:4px; margin:auto;
+      background:radial-gradient(#9cb5ca 1px,transparent 1px) 0 0/4px 4px; }
+    .note.text > .corner { right:-1px; width:15px; cursor:ew-resize; border-left:0; }
+    .note.text > .corner::after { content:'\\2194'; color:#6388aa; font:10px/10px system-ui,sans-serif; }
+    :host(.selecting) .note:hover > button:not(.delete-action),
+    :host(.selecting) .note:focus-within > button:not(.delete-action),
+    :host(.selecting) .note.is-selected > button:not(.delete-action),
+    :host(.texting) .note.text:hover > :is(.grip,.corner),
+    :host(.texting) .note.text:focus-within > :is(.grip,.corner) { display:block; }
+    .note > .object-corner { width:12px; height:12px; border:1px solid #737373;
+      border-radius:0; background:#fff; z-index:3; }
+    .note:not(:focus-within) > .object-corner, .surface.active ~ .note > .object-corner { display:none; }
+    .object-corner.nw { top:0; left:0; cursor:nwse-resize; }
+    .object-corner.n { top:0; left:calc(50% - 6px); cursor:ns-resize; }
+    .object-corner.ne { top:0; right:0; cursor:nesw-resize; }
+    .object-corner.w { top:calc(50% - 6px); left:0; cursor:ew-resize; }
+    .object-corner.e { top:calc(50% - 6px); right:0; cursor:ew-resize; }
+    .object-corner.sw { bottom:0; left:0; cursor:nesw-resize; }
+    .object-corner.s { bottom:0; left:calc(50% - 6px); cursor:ns-resize; }
+    .object-corner.se { bottom:0; right:0; cursor:nwse-resize; }
+    :host(.print) .sheet { pointer-events:none; }
+    .draft { position:absolute; inset:0; pointer-events:none; }
+    button { font:inherit; border:1px solid #d9c79e; border-radius:4px; padding:4px 7px;
+      background:#fff; color:#352809; cursor:pointer; }
+    button:hover { background:#ffedb3; }
+    .note > .delete-action { display:none; position:absolute; z-index:4;
+      width:22px; height:22px; padding:0; line-height:1; font-size:16px;
+      background:#fff; border:1px solid #a6a6a6; color:#242424; }
+    :host(.selecting:not(.print)) .note.is-selected { z-index:3; }
+    :host(.selecting:not(.print)) .note.is-selected > .delete-action:not([hidden]) { display:block; }
+    .delete-action:hover, .delete-action:focus-visible { background:#ececec; }
+    button[aria-pressed=true] { background:#ffdf83; }
+    :host(.print) :is(.grip,.corner,.object-corner,.draft,.divider) { display:none!important; }
+    :host(.print) .note { outline:none!important; }
+    :host(.print) .note.text { border-color:transparent!important; }
+    :host(.print) .note.ink { border-color:transparent!important; }
+    @media print { :is(.grip,.corner,.object-corner,.draft,.divider) { display:none!important; } }
+    .sheet, .margin, .note, .mark { print-color-adjust:exact; -webkit-print-color-adjust:exact; }
+  `;
+
+  function node(tag, name, text) {
+    const el = document.createElement(tag);
+    el.className = name;
+    if (text) el.textContent = text;
+    return el;
+  }
+
+  function drawPaper() {
+    if (!host) {
+      host = node('div', '');
+      const shadow = host.attachShadow({ mode: 'closed' });
+      shadow.append(node('style', '', paperStyle));
+      sheet = node('div', 'sheet');
+      margin = node('div', 'margin');
+      divider = node('button', 'divider', '\u2194');
+      divider.type = 'button';
+      divider.setAttribute('aria-label', 'Resize note area');
+      divider.title = 'Drag left to cover more of the page; drag right to reveal it';
+      divider.addEventListener('pointerdown', startDivider);
+      divider.addEventListener('pointermove', moveDivider);
+      divider.addEventListener('pointerup', e => stopDivider(e, true));
+      divider.addEventListener('pointercancel', e => stopDivider(e, false));
+      divider.addEventListener('lostpointercapture', e => stopDivider(e, false));
+      divider.addEventListener('keydown', e => {
+        if (!e.isTrusted || printing || !['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+        e.preventDefault();
+        setPaper(e.key === 'Home' ? 1 : e.key === 'End' ? 0 : cover + (e.key === 'ArrowLeft' ? 0.02 : -0.02), opacity);
+      });
+      marks = node('div', 'marks');
+      surface = node('div', 'surface');
+      sheet.append(margin, marks, surface);
+      shadow.append(sheet);
+      sheet.append(divider);
+      sheet.addEventListener('pointerdown', e => {
+        if (e.isTrusted && e.button === 0 && !e.target.closest('.note')) selectCard();
+      });
+      margin.addEventListener('click', e => {
+        if (!e.isTrusted || tool !== 'text' || printing || !isTap(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        place(e);
+      });
+      surface.addEventListener('pointerdown', startStroke);
+      surface.addEventListener('pointermove', moveStroke);
+      surface.addEventListener('pointerup', e => stopStroke(e, true));
+      surface.addEventListener('pointercancel', e => stopStroke(e, false));
+      surface.addEventListener('lostpointercapture', e => stopStroke(e, false));
+    }
+    if (!host.isConnected) {
+      if (!printing && !paperOverflow) {
+        const style = html().style;
+        paperOverflow = [style.getPropertyValue('overflow-x'), style.getPropertyPriority('overflow-x')];
+        style.setProperty('overflow-x', 'auto', 'important');
+      }
+      html().append(host);
+    }
+    host.classList.toggle('print', printing);
+    host.hidden = false;
+    syncFrameHits();
+    if (!resize && typeof ResizeObserver === 'function') {
+      resize = new ResizeObserver(scheduleLayout);
+      resize.observe(html());
+      if (document.body) resize.observe(document.body);
+    }
+    layout();
+  }
+
+  function setTool(value) {
+    if (value !== 'select') selectCard();
+    tool = value;
+    host.classList.toggle('selecting', value === 'select');
+    host.classList.toggle('texting', value === 'text');
+    surface.classList.toggle('active', value === 'ink' || value === 'erase');
+    margin.style.cursor = value === 'text' ? 'text' : '';
+    syncFrameHits();
+    status = '';
+    uiChanged = true;
+  }
+
+  function syncFrameHits() {
+    if (!('adoptedStyleSheets' in document)) return;
+    const active = visible && !printing && host?.isConnected && (tool === 'text' || tool === 'select');
+    const sheets = document.adoptedStyleSheets;
+    // Let clicks over embedded documents reach the paper without intercepting text drags elsewhere.
+    if (active && !sheets.includes(frameStyle)) {
+      if (!frameStyle) {
+        frameStyle = new CSSStyleSheet();
+        frameStyle.replaceSync('iframe, frame { pointer-events: none !important; }');
+      }
+      document.adoptedStyleSheets = [...sheets, frameStyle];
+    } else if (!active && sheets.includes(frameStyle)) {
+      document.adoptedStyleSheets = sheets.filter(style => style !== frameStyle);
+    }
+  }
+
+  function setPaper(nextCover, nextOpacity, commit = true) {
+    cover = clamp(nextCover, 0, 1);
+    opacity = nextOpacity;
+    if (commit) { dirtyPaper = {revision:++sequence, value:[cover, opacity]}; uiChanged = true; }
+    layout();
+  }
+
+  function startDivider(e) {
+    if (!e.isTrusted || e.button !== 0 || printing) return;
+    e.preventDefault();
+    divider.setPointerCapture(e.pointerId);
+    dividerDrag = { pointer:e.pointerId, start:cover, x:e.clientX, scroll:scrollX, width:sourceWidth() };
+  }
+
+  function moveDivider(e) {
+    if (!e.isTrusted || dividerDrag?.pointer !== e.pointerId) return;
+    const { start, x, scroll, width } = dividerDrag;
+    setPaper(start - (e.clientX + scrollX - x - scroll) / width, opacity, false);
+  }
+
+  function stopDivider(e, commit) {
+    if (!e.isTrusted || dividerDrag?.pointer !== e.pointerId) return;
+    if (commit) moveDivider(e);
+    const { start } = dividerDrag;
+    dividerDrag = null;
+    setPaper(commit ? cover : start, opacity, commit && cover !== start);
+  }
+
+  function baseHeight() {
+    const root = html();
+    return Math.max(innerHeight, root.offsetHeight, document.body?.scrollHeight || 0,
+      document.body?.offsetHeight || 0, document.body?.getBoundingClientRect().bottom + scrollY || 0);
+  }
+
+  function scheduleLayout() {
+    if (queued || !host?.isConnected) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; if (host?.isConnected) layout(); });
+  }
+
+  function textNodes(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(n) {
+        return n.parentElement?.closest('script,style,noscript,textarea,input,[contenteditable=true]')
+          ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    let text = '', n;
+    while ((n = walker.nextNode()) && text.length < 400000) {
+      nodes.push([n, text.length]);
+      text += n.data;
+    }
+    return [text, nodes];
+  }
+
+  function anchor(note) {
+    const cached = ranges.get(note.id);
+    if (cached?.startContainer.isConnected && cached.endContainer.isConnected && cached.toString() === note.quote) return cached;
+    if (!note.quote || !document.body) return null;
+    let target;
+    try { if (note.hint) target = document.querySelector(note.hint); } catch {}
+    for (const root of new Set([target, document.body])) {
+      if (!root) continue;
+      const [text, nodes] = textNodes(root);
+      const at = text.indexOf(note.quote);
+      if (at < 0 || text.indexOf(note.quote, at + 1) !== -1) continue;
+      const end = at + note.quote.length;
+      const first = nodes.find(([n, i]) => i <= at && i + n.length > at);
+      const last = nodes.find(([n, i]) => i < end && i + n.length >= end);
+      if (first && last) {
+        const range = document.createRange();
+        range.setStart(first[0], at - first[1]);
+        range.setEnd(last[0], end - last[1]);
+        ranges.set(note.id, range);
+        return range;
+      }
+    }
+    return null;
+  }
+
+  function selector(el) {
+    const parts = [];
+    while (el && el !== document.body && parts.length < 12) {
+      if (el.id) { parts.unshift('#' + CSS.escape(el.id)); break; }
+      let n = 1;
+      for (let prev = el.previousElementSibling; prev; prev = prev.previousElementSibling) n++;
+      parts.unshift(el.tagName.toLowerCase() + ':nth-child(' + n + ')');
+      el = el.parentElement;
+    }
+    return parts.join('>').slice(0, 1000);
+  }
+
+  function layout(resolveAnchors = false) {
+    if (!host?.isConnected) return;
+    const width = bodyWidth();
+    const source = sourceWidth();
+    const full = paperWidth();
+    const left = source * (1 - cover);
+    let height = baseHeight();
+    margin.style.left = left + 'px';
+    margin.style.width = (full - left) + 'px';
+    margin.style.backgroundColor = 'rgb(255 253 244 / ' + opacity + '%)';
+    divider.style.left = clamp(left, scrollX + 12, Math.min(full - 12, scrollX + innerWidth - 14)) + 'px';
+    sheet.style.width = Math.ceil(full) + 'px';
+    marks.replaceChildren();
+    for (const note of notes.values()) {
+      const stored = ranges.get(note.id);
+      const range = resolveAnchors ? anchor(note) :
+        (stored?.startContainer.isConnected && stored.endContainer.isConnected ? stored : null);
+      const rect = range?.getBoundingClientRect();
+      const y = Math.max(0, rect?.height ? rect.top + scrollY + note.dy : note.y);
+      const card = cards.get(note.id);
+      if (card && drag?.card === card) {
+        height = Math.max(height, drag.position.y + card.offsetHeight + 8);
+      } else if (card) {
+        const w = Math.min(full, note.w || Math.min(290, Math.max(150, width * 0.26)));
+        card.style.width = w + 'px';
+        card.style.height = note.kind === 'ink' ? note.h + 'px' : 'auto';
+        if (note.kind === 'image') {
+          card.querySelector('canvas').style.height = note.h ? note.h + 'px' : '';
+        }
+        card.style.left = clamp(note.x * (note.absoluteX ? 1 : width), 0, Math.max(0, full - w)) + 'px';
+        card.style.top = y + 'px';
+        height = Math.max(height, y + card.offsetHeight + 8);
+      }
+      if (range && note.mark !== 'none') {
+        for (const r of Array.from(range.getClientRects()).slice(0, 128)) {
+          if (!r.width || !r.height) continue;
+          const mark = node('span', 'mark ' + note.mark);
+          Object.assign(mark.style, { left: r.left + scrollX + 'px', top: r.top + scrollY + 'px',
+            width: r.width + 'px', height: r.height + 'px' });
+          marks.append(mark);
+        }
+      }
+    }
+    sheet.style.height = Math.ceil(height) + 'px';
+    positionDelete();
+    positionDivider();
+    return { width: Math.ceil(full), height: Math.ceil(height) };
+  }
+
+  function selectCard(id) {
+    cards.get(selectedCardId)?.classList.remove('is-selected');
+    selectedCardId = id;
+    cards.get(id)?.classList.add('is-selected');
+    positionDelete();
+    positionDivider();
+  }
+
+  function positionDivider() {
+    if (!divider?.isConnected || dividerDrag) return;
+    divider.style.top = (scrollY + 12) + 'px';
+    const card = tool === 'select' && cards.get(selectedCardId);
+    if (!card?.isConnected || printing) return;
+    const edge = divider.getBoundingClientRect();
+    const box = card.getBoundingClientRect();
+    if (edge.right <= box.left - 12 || edge.left >= box.right + 12 ||
+        edge.bottom <= box.top - 24 || edge.top >= box.bottom + 12) return;
+    const below = box.bottom + 14;
+    const above = box.top - 26 - edge.height;
+    const y = below + edge.height <= innerHeight ? below : above >= 0 ? above :
+      clamp((box.top + box.bottom - edge.height) / 2, 0, Math.max(0, innerHeight - edge.height));
+    divider.style.top = (scrollY + y) + 'px';
+  }
+
+  function positionDelete() {
+    const card = cards.get(selectedCardId);
+    if (!card || tool !== 'select' || printing) return;
+    const button = card.querySelector('.delete-action');
+    const {left, top, right, bottom} = card.getBoundingClientRect();
+    button.hidden = right <= 0 || bottom <= 0 || left >= innerWidth || top >= innerHeight;
+    if (button.hidden) return;
+    const w = button.offsetWidth, h = button.offsetHeight;
+    const above = top - h - (card.classList.contains('text') ? 14 : 2);
+    const y = above >= 0 ? above : bottom + h + 2 <= innerHeight ? bottom + 2 : 2;
+    button.style.left = clamp(right - w, 0, Math.max(0, innerWidth - w)) - left - card.clientLeft + 'px';
+    button.style.top = clamp(y, 0, Math.max(0, innerHeight - h)) - top - card.clientTop + 'px';
+  }
+
+  function edit(note, existing, card = cards.get(note.id)) {
+    if (printing) return;
+    const r = card?.getBoundingClientRect();
+    const width = Math.min(innerWidth, paperWidth(), note.w || Math.min(290, Math.max(150, bodyWidth() * 0.26)));
+    pendingEditor = {
+      note, existing, left: r?.left ?? clamp(note.x * (note.absoluteX ? 1 : bodyWidth()), 0, paperWidth() - width) - scrollX,
+      top: r?.top ?? note.y - scrollY, width, height: Math.max(note.kind === 'image' ? 154 : 54, r?.height || 0),
+      scrollX, scrollY,
+    };
+    if (!existing && note.kind === 'text') {
+      tip.textContent = '';
+    }
+  }
+
+  function fresh(x, y, extra = {}) {
+    return { id: key(), x: clamp(x, 0, MAX_Y), absoluteX:true, y: clamp(y, 0, MAX_Y),
+      dy: 0, order: lastOrder = Math.max(lastOrder + 1, Date.now()), kind: 'text',
+      text: '', quote: '', hint: '', mark: 'none', ...extra };
+  }
+
+  function place(e) {
+    if (pendingEditor) return;
+    const x = e.clientX + scrollX;
+    const width = Math.min(290, Math.max(150, bodyWidth() * 0.26));
+    const w = clamp(Math.min(innerWidth - e.clientX, paperWidth() - x), 96, width);
+    const left = Math.min(x, Math.max(scrollX, scrollX + innerWidth - w));
+    const note = fresh(left, e.clientY + scrollY, { w });
+    edit(note, false);
+  }
+
+  function rememberSelection() {
+    if (!visible || printing) return;
+    const selection = window.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) return;
+    const range = selection.getRangeAt(0);
+    if (!range.startContainer.parentElement?.closest('input,textarea,[contenteditable=true]') &&
+        !range.endContainer.parentElement?.closest('input,textarea,[contenteditable=true]')) {
+      selected = range.cloneRange();
+    }
+  }
+
+  function fromSelection(mark) {
+    rememberSelection();
+    const quote = selected?.toString();
+    if (!quote?.trim() || new TextEncoder().encode(quote).length > 4096) {
+      tip.textContent = 'Select some text on the page first';
+      return;
+    }
+    if (notes.size >= MAX_NOTES) { tip.textContent = 'This page has 200 annotations'; return; }
+    const r = selected.getBoundingClientRect();
+    if (!r.height) return;
+    const ancestor = selected.commonAncestorContainer;
+    const note = fresh(sourceWidth() * (1 - cover) + 16, r.top + scrollY, {
+      quote, mark, hint: selector(ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement),
+    });
+    ranges.set(note.id, selected.cloneRange());
+    put(note);
+  }
+
+  function record(change) {
+    dirty.set(change.id, { change, revision: ++sequence });
+  }
+
+  function put(note, redraw = true) {
+    if (!notes.has(note.id) && notes.size >= MAX_NOTES) {
+      tip.textContent = 'This page has 200 annotations';
+      return false;
+    }
+    if (note.kind === 'image' && notes.get(note.id)?.image !== note.image) {
+      let bytes = encoder.encode(JSON.stringify(note)).length;
+      for (const [id, other] of notes) if (id !== note.id) bytes += encoder.encode(JSON.stringify(other)).length;
+      if (bytes > 8 * 1024 * 1024) {
+        tip.textContent = 'This page is full; remove an image before adding another';
+        return false;
+      }
+    }
+    notes.set(note.id, note);
+    record(note);
+    if (redraw) renderNotes();
+    return true;
+  }
+
+  function remove(note, redraw = true) {
+    if (!notes.delete(note.id)) return;
+    if (selectedCardId === note.id) selectCard();
+    ranges.delete(note.id);
+    record({ id: note.id, removed: true });
+    if (redraw) renderNotes();
+  }
+
+  function position(e) {
+    return [clamp(e.clientX + scrollX, 0, paperWidth()), clamp(e.clientY + scrollY, 0, MAX_Y)];
+  }
+
+  function defaultPosition() {
+    return [Math.min(sourceWidth() * (1 - cover) + 16, scrollX + innerWidth - 180), scrollY + 36];
+  }
+
+  async function importImage(file, [x, y]) {
+    const url = activeUrl, run = imageImportRun;
+    imageImports++;
+    try {
+      const { image, aspect } = await globalThis.__riverAnnotationImage(file);
+      if (run !== imageImportRun || !visible || printing || activeUrl !== url || location.href !== url) return;
+      insertImage({image, aspect}, x, y);
+    } catch (error) {
+      if (run === imageImportRun && activeUrl === url && visible) tip.textContent = error.message || 'Image could not be added';
+    } finally { if (run === imageImportRun) imageImports--; }
+  }
+
+  function insertImage({image, aspect}, x, y) {
+    const w = Math.min(290, Math.max(110, bodyWidth() * 0.26), Math.max(40, innerWidth - 16),
+      Math.max(40, (innerHeight - 64) * aspect + 22));
+    const note = fresh(Math.min(x, Math.max(scrollX, scrollX + innerWidth - w - 8)), y,
+      { kind:'image', image, aspect, w });
+    if (put(note)) {
+      setTool('select');
+      cards.get(note.id)?.focus({preventScroll:true});
+    }
+  }
+
+  const svgNode = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  function line(color, weight) {
+    const line = svgNode('polyline');
+    line.setAttribute('fill', 'none');
+    line.setAttribute('stroke', color);
+    line.setAttribute('stroke-width', weight);
+    line.setAttribute('stroke-linecap', 'round');
+    line.setAttribute('stroke-linejoin', 'round');
+    line.setAttribute('vector-effect', 'non-scaling-stroke');
+    return line;
+  }
+
+  function startStroke(e) {
+    if (!e.isTrusted || e.button !== 0 || printing || stroke || erased) return;
+    if (tool !== 'ink' && tool !== 'erase') return;
+    e.preventDefault();
+    surface.setPointerCapture(e.pointerId);
+    if (tool === 'erase') {
+      erased = { pointer: e.pointerId, previous: null, ids: new Set() };
+      eraseAt(e);
+    } else {
+      const svg = svgNode('svg');
+      svg.classList.add('draft');
+      svg.setAttribute('width', sheet.offsetWidth);
+      svg.setAttribute('height', sheet.offsetHeight);
+      const path = line(color, weight);
+      svg.append(path);
+      sheet.append(svg);
+      stroke = { pointer:e.pointerId, points:[position(e)], svg, path, color, weight };
+    }
+  }
+
+  function eraseAt(e) {
+    const [x,y] = position(e);
+    const [fromX,fromY] = erased.previous || [x,y];
+    erased.previous = [x,y];
+    const steps = Math.min(24, Math.max(1, Math.ceil(Math.hypot(x - fromX, y - fromY) / 8)));
+    for (const [id, card] of cards) {
+      const note = notes.get(id);
+      if (note?.kind !== 'ink' || erased.ids.has(id)) continue;
+      const left = card.offsetLeft, top = card.offsetTop, w = card.offsetWidth, h = card.offsetHeight;
+      if (Math.max(x, fromX) + 10 < left || Math.min(x, fromX) - 10 > left + w ||
+          Math.max(y, fromY) + 10 < top || Math.min(y, fromY) - 10 > top + h) continue;
+      const hit = note.points.some(([u,v], i) => {
+        if (!i) return false;
+        const [p,q] = note.points[i - 1];
+        const x1 = left + p * w / 1000, y1 = top + q * h / 1000;
+        const dx = (u - p) * w / 1000, dy = (v - q) * h / 1000;
+        for (let j = 0; j <= steps; j++) {
+          const a = fromX + (x - fromX) * j / steps - x1;
+          const b = fromY + (y - fromY) * j / steps - y1;
+          const t = clamp((a * dx + b * dy) / (dx * dx + dy * dy || 1), 0, 1);
+          if (Math.hypot(a - t * dx, b - t * dy) <= 8 + note.weight / 2) return true;
+        }
+        return false;
+      });
+      if (hit) { erased.ids.add(id); card.style.visibility = 'hidden'; }
+    }
+  }
+
+  function moveStroke(e) {
+    if (!e.isTrusted) return;
+    if (erased?.pointer === e.pointerId) { eraseAt(e); return; }
+    if (stroke?.pointer !== e.pointerId) return;
+    for (const event of [ ...(e.getCoalescedEvents?.() || []), e ]) {
+      const p = position(event), last = stroke.points.at(-1);
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) < 1.2) continue;
+      if (stroke.points.length === 1024) stroke.points = stroke.points.filter((_, n) => n % 2 === 0);
+      stroke.points.push(p);
+    }
+    stroke.path.setAttribute('points', stroke.points.map(p => p.join(',')).join(' '));
+  }
+
+  function stopStroke(e, commit) {
+    if (!e.isTrusted) return;
+    if (erased?.pointer === e.pointerId) {
+      if (commit) {
+        eraseAt(e);
+        for (const id of erased.ids) remove(notes.get(id), false);
+      }
+      erased = null;
+      renderNotes();
+      return;
+    }
+    if (stroke?.pointer !== e.pointerId) return;
+    if (commit) moveStroke(e);
+    const { points, svg, color, weight } = stroke;
+    stroke = null;
+    svg.remove();
+    if (!commit) return;
+    if (points.length === 1) points.push([points[0][0] + 0.8, points[0][1] + 0.8]);
+    const xs = points.map(p => p[0]), ys = points.map(p => p[1]);
+    const left = Math.min(...xs), top = Math.min(...ys);
+    const w = Math.max(16, Math.max(...xs) - left), h = Math.max(16, Math.max(...ys) - top);
+    if (w > 3000 || h > 3000) { tip.textContent = 'Draw a shorter stroke'; return; }
+    put(fresh(left, top, { kind:'ink', w, h, color, weight,
+      points:points.map(([x,y]) => [Math.round((x - left) * 1000 / w), Math.round((y - top) * 1000 / h)]) }));
+  }
+
+  function startDrag(e, note, card, corner) {
+    if (!e.isTrusted || e.button !== 0 || printing ||
+        (tool !== 'select' && !(tool === 'text' && (note?.kind || 'text') === 'text')) || drag ||
+        !note || cards.get(note.id) !== card || !card.isConnected) return;
+    e.stopPropagation();
+    selectCard(note.id);
+    card.setPointerCapture(e.pointerId);
+    const canvas = note.kind === 'image' ? card.querySelector('canvas') : null;
+    const {width:w, height:h} = card.getBoundingClientRect();
+    const canvasBounds = canvas?.getBoundingClientRect();
+    const left = parseFloat(card.style.left) || card.offsetLeft;
+    const top = parseFloat(card.style.top) || card.offsetTop;
+    drag = { id:note.id, card, pointer:e.pointerId, x:e.pageX, y:e.pageY, left, top,
+      position:{x:left, y:top},
+      w, h, canvasHeight:canvasBounds?.height, inset:canvasBounds ? w - canvasBounds.width : 0, moved:false };
+    const move = event => {
+      if (!event.isTrusted || drag?.card !== card || drag.pointer !== event.pointerId || !card.isConnected) return;
+      const dx = event.pageX - drag.x, dy = event.pageY - drag.y;
+      let x = drag.left, y = drag.top, width = drag.w;
+      let height = canvas ? drag.canvasHeight : drag.h;
+      if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 4) return;
+      drag.moved = true;
+      if (corner) {
+        const west = corner.endsWith('w'), north = corner.startsWith('n');
+        const horizontal = west || corner.endsWith('e'), vertical = north || corner.startsWith('s');
+        const dw = west ? -dx : dx;
+        const dh = north ? -dy : dy;
+        const maxWidth = Math.max(40, Math.min(3000, west ? drag.left + drag.w : paperWidth() - drag.left));
+        width = horizontal ? clamp(drag.w + dw, 40, maxWidth) : drag.w;
+        if (canvas) {
+          if (vertical) height += dh;
+          if (horizontal && vertical) {
+            const ratio = (drag.w - drag.inset) / Math.max(1, drag.canvasHeight);
+            const delta = Math.abs(dh * ratio) > Math.abs(dw) ? dh * ratio : dw;
+            const min = Math.max(40, drag.inset + 16 * ratio);
+            const max = Math.min(maxWidth, drag.inset + 3000 * ratio);
+            width = clamp(drag.w + delta, Math.min(min, max), max);
+            height = (width - drag.inset) / ratio;
+          }
+          height = clamp(height, 16, 3000);
+          canvas.style.height = height + 'px';
+        }
+        card.style.width = width + 'px';
+        if (note.kind === 'ink' && vertical) {
+          height = clamp(drag.h + dh, 16, 3000);
+          card.style.height = height + 'px';
+        }
+        if (west) x = Math.max(0, drag.left + drag.w - width);
+        if (north) y = Math.max(0, drag.top + drag.h - card.getBoundingClientRect().height);
+      } else {
+        x = clamp(drag.left + dx, 0, Math.max(0, paperWidth() - drag.w));
+        y = clamp(drag.top + dy, 0, MAX_Y);
+      }
+      card.style.left = x + 'px';
+      card.style.top = y + 'px';
+      positionDelete();
+      positionDivider();
+      drag.position = {x, y, width, height};
+    };
+    const finish = event => {
+      if (drag?.card !== card || event && (!event.isTrusted || drag.pointer !== event.pointerId)) return;
+      const current = notes.get(note.id);
+      if (current && card.isConnected && event?.type === 'pointerup') {
+        move(event);
+      }
+      if (current && card.isConnected && drag.moved && event?.type === 'pointerup') {
+        const {x, y, width, height} = drag.position;
+        const r = anchor(current)?.getBoundingClientRect();
+        const geometry = {x, absoluteX:true, y, dy:r ? y - (r.top + scrollY) : current.dy};
+        if (corner) {
+          geometry.w = width;
+          geometry.h = canvas || note.kind === 'ink' ? height : null;
+        }
+        const updated = {...current, ...geometry};
+        if (put(updated, false) && displayed.get(note.id) === current) displayed.set(note.id, updated);
+      }
+      drag = null;
+      card.removeEventListener('pointermove', move);
+      card.removeEventListener('pointerup', finish);
+      card.removeEventListener('pointercancel', finish);
+      card.removeEventListener('lostpointercapture', finish);
+      if (current && displayed.get(note.id) !== notes.get(note.id)) renderNotes();
+      else layout();
+    };
+    drag.cancel = finish;
+    card.addEventListener('pointermove', move);
+    card.addEventListener('pointerup', finish);
+    card.addEventListener('pointercancel', finish);
+    card.addEventListener('lostpointercapture', finish);
+  }
+
+  async function paintImage(note, canvas) {
+    // Decode bytes directly so the host page's img-src policy cannot block local notes.
+    const bytes = Uint8Array.from(atob(note.image.split(',')[1]), c => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type:'image/png' }));
+    try {
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext('2d').drawImage(bitmap, 0, 0);
+    } finally { bitmap.close(); }
+  }
+
+  function renderNotes() {
+    if (drag && !notes.has(drag.id)) drag.cancel();
+    drawPaper();
+    for (const [id, card] of cards) {
+      if (drag?.card === card || notes.get(id) === displayed.get(id)) {
+        card.style.visibility = '';
+        continue;
+      }
+      card.remove();
+      cards.delete(id);
+      displayed.delete(id);
+    }
+    media.clear();
+    for (const note of [...notes.values()].sort((a,b) => (a.order || 0) - (b.order || 0))) {
+      const kind = note.kind || 'text';
+      if (kind === 'text' && !note.text && (!note.quote || note.mark !== 'none')) continue;
+      const current = cards.get(note.id);
+      if (current) {
+        if (imageDecodes.has(current)) media.set(note.id, imageDecodes.get(current));
+        continue;
+      }
+      const card = node('div', 'note ' + kind);
+      card.classList.toggle('is-selected', selectedCardId === note.id);
+      card.tabIndex = 0;
+      card.setAttribute('role', 'group');
+      card.setAttribute('aria-label', ({ text:'Text annotation', image:'Image annotation', ink:'Ink stroke' })[kind]);
+      if (note.quote) card.append(node('div', 'quote', note.quote));
+      if (kind === 'image') {
+        const canvas = node('canvas', '');
+        canvas.style.aspectRatio = note.aspect;
+        const decoded = paintImage(note, canvas).then(() => true, () => {
+          if (canvas.isConnected && !printing) tip.textContent = 'Could not render a saved annotation image';
+          return false;
+        });
+        media.set(note.id, decoded);
+        imageDecodes.set(card, decoded);
+        card.append(canvas);
+      } else if (kind === 'ink') {
+        const svg = svgNode('svg');
+        svg.setAttribute('viewBox', '0 0 1000 1000');
+        svg.setAttribute('preserveAspectRatio', 'none');
+        const path = line(note.color, note.weight);
+        path.setAttribute('points', note.points.map(point => point.join(',')).join(' '));
+        svg.append(path);
+        card.append(svg);
+      }
+      if (note.text) card.append(node('div', 'note-text', note.text));
+      const handleFor = (css, label, corner) => {
+        const handle = node('button', css);
+        handle.type = 'button';
+        handle.title = label;
+        handle.setAttribute('aria-label', label);
+        handle.addEventListener('pointerdown', e => startDrag(e, notes.get(note.id), card, corner));
+        card.append(handle);
+      };
+      if (kind === 'text') {
+        handleFor('grip', 'Move annotation');
+        handleFor('corner', 'Resize annotation', 'e');
+      } else {
+        for (const [corner,label] of [['nw','top left'],['n','top'],['ne','top right'],['w','left'],
+          ['e','right'],['sw','bottom left'],['s','bottom'],['se','bottom right']]) {
+          handleFor('object-corner ' + corner, 'Resize annotation (' + label + ')', corner);
+        }
+        card.addEventListener('pointerdown', e => {
+          if (tool !== 'select' || !e.isTrusted || e.button !== 0 || printing || e.target.closest('button')) return;
+          card.focus({preventScroll:true});
+          startDrag(e, notes.get(note.id), card);
+        });
+      }
+      const open = e => {
+        if (!e.isTrusted || drag?.moved || e.target.closest('button') || kind === 'ink') return;
+        edit(notes.get(note.id), true);
+      };
+      card.addEventListener(kind === 'image' ? 'dblclick' : 'click', e => {
+        if (tool === 'text' && isTap(e)) open(e);
+      });
+      card.addEventListener('click', e => {
+        if (tool === 'select' && isTap(e) && !e.target.closest('button')) card.focus({preventScroll:true});
+      });
+      card.addEventListener('focusin', () => {
+        if (tool === 'select' && !printing) selectCard(note.id);
+      });
+      const deleteButton = node('button', 'delete-action', '\u00d7');
+      deleteButton.type = 'button';
+      deleteButton.title = 'Delete annotation';
+      deleteButton.setAttribute('aria-label', deleteButton.title);
+      deleteButton.addEventListener('click', e => {
+        if (e.isTrusted && tool === 'select' && !printing) remove(notes.get(note.id));
+      });
+      card.append(deleteButton);
+      card.addEventListener('keydown', e => {
+        if (e.target !== card || !e.isTrusted || printing) return;
+        if (tool === 'select' && (e.key === 'Delete' || e.key === 'Backspace')) {
+          e.preventDefault();
+          e.stopPropagation();
+          remove(notes.get(note.id));
+        }
+        else if (tool === 'text' && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(e); }
+      });
+      cards.set(note.id, card);
+      displayed.set(note.id, note);
+      sheet.append(card);
+    }
+    let before = surface;
+    for (const note of [...notes.values()].sort((a,b) => (a.order || 0) - (b.order || 0))) {
+      const card = cards.get(note.id);
+      if (card && drag?.card !== card && card !== before.nextSibling) before.after(card);
+      if (card) before = card;
+    }
+    return layout(true);
+  }
+
+  function cancelInteractions() {
+    pendingEditor = null;
+    pageClicked = false;
+    stroke?.svg.remove();
+    stroke = null;
+    for (const id of erased?.ids || []) {
+      const card = cards.get(id);
+      if (card) card.style.visibility = '';
+    }
+    erased = null;
+    drag?.cancel();
+    if (dividerDrag) {
+      const {start} = dividerDrag;
+      dividerDrag = null;
+      setPaper(start, opacity, false);
+    }
+    if (imageImports) {
+      imageImportRun++;
+      imageImports = 0;
+    }
+  }
+
+  function detach() {
+    selectCard();
+    cancelInteractions();
+    host?.remove();
+    if (paperOverflow) {
+      if (paperOverflow[0]) html().style.setProperty('overflow-x', ...paperOverflow);
+      else html().style.removeProperty('overflow-x');
+      paperOverflow = null;
+    }
+    resize?.disconnect();
+    resize = null;
+    syncFrameHits();
+    hover = null;
+  }
+
+  addEventListener('resize', scheduleLayout);
+  addEventListener('scroll', scheduleLayout, { passive: true });
+  document.addEventListener('selectionchange', rememberSelection);
+  document.addEventListener('pointermove', e => { if (visible && e.isTrusted) hover = position(e); }, true);
+  addEventListener('pointerdown', e => {
+    if (e.isTrusted && visible && e.button === 0) {
+      press = [e.clientX, e.clientY];
+      if (e.target !== host) selectCard();
+    }
+  }, true);
+  const isTap = e => e.button === 0 && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey &&
+    press && Math.hypot(e.clientX - press[0], e.clientY - press[1]) < 5;
+  addEventListener('click', e => {
+    if (!e.isTrusted || !visible || printing || e.button !== 0) return;
+    pageClicked = true;
+    if ((tool !== 'text' && tool !== 'select') || e.target === host || !isTap(e)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (tool === 'text') place(e);
+  }, true);
+  document.addEventListener('paste', e => {
+    if (!e.isTrusted || !visible || printing || e.target.closest?.('input,textarea,[contenteditable=true]')) return;
+    const file = [...(e.clipboardData?.files || [])].find(file => file.type.startsWith('image/'));
+    if (file) { e.preventDefault(); e.stopImmediatePropagation(); importImage(file, hover || defaultPosition()); }
+  }, true);
+  for (const type of ['dragover','drop']) document.addEventListener(type, e => {
+    if (!e.isTrusted || !visible || printing || !e.dataTransfer?.types.includes('Files')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (type === 'drop') {
+      const file = [...e.dataTransfer.files].find(file => file.type.startsWith('image/'));
+      if (file) importImage(file, position(e)); else tip.textContent = 'Drop an image file to add it to the paper';
+    }
+  }, true);
+  document.addEventListener('keydown', e => {
+    if (!e.isTrusted || !visible || printing) return;
+    if (e.key === 'Escape' && (tool === 'ink' || tool === 'erase') && !stroke && !erased) setTool('text');
+  });
+
+  Object.defineProperty(globalThis, '__riverPaperAck', { value(revision) {
+    for (const [id, entry] of dirty) if (entry.revision <= revision) dirty.delete(id);
+    if (dirtyPaper?.revision <= revision) dirtyPaper = undefined;
+    if (!dirty.size && !dirtyPaper && saveError) { saveError = ''; uiChanged = true; }
+  } });
+  Object.defineProperty(globalThis, '__riverPaperSaveFailed', { value() {
+    if (dirty.size || dirtyPaper) { saveError = 'Changes not saved. Keep this page open while River retries.'; uiChanged = true; }
+  } });
+
+  Object.defineProperty(globalThis, '__riverPaper', { value(operation, url, saved, ack = 0, active = true, control, editorFree = true, paper, zoom = 1) {
+    if (location.href !== url || !html() || !document.body || document.contentType === 'application/pdf') {
+      return { error: 'The web page changed or cannot be annotated' };
+    }
+    if (activeUrl && activeUrl !== url) {
+      detach();
+      visible = false;
+      notes.clear();
+      ranges.clear();
+      dirty.clear();
+      dirtyPaper = undefined;
+      cover = 0;
+      opacity = 100;
+      selected = null;
+    }
+    activeUrl = url;
+    if (ack) globalThis.__riverPaperAck(ack);
+    if (pageZoom !== zoom && !printing) {
+      pageZoom = zoom;
+      scheduleLayout();
+    }
+    if ((operation === 'show' || operation === 'measure') && !dirtyPaper) {
+      [cover, opacity] = paper || [0, 100];
+      uiChanged = true;
+    }
+    let size;
+    const hide = operation === 'hide' || operation === 'finish-hide';
+    if (hide) cancelInteractions();
+    const hiding = hide && (dirty.size > 0 || !!dirtyPaper);
+    const changes = [...dirty.values()].map(entry => entry.change);
+    if (operation === 'measure' && (stroke || erased || drag || dividerDrag || imageImports || pendingEditor)) {
+      return { error:'Finish the current annotation before exporting' };
+    }
+    if (['show','measure','refresh','refresh-control'].includes(operation)) {
+      notes = new Map(saved.slice(0, MAX_NOTES).map(note => [note.id, note]));
+      for (const note of notes.values()) lastOrder = Math.max(lastOrder, note.order || 0);
+      for (const note of changes) {
+        if (note.removed) notes.delete(note.id); else notes.set(note.id, note);
+      }
+      for (const id of ranges.keys()) if (!notes.has(id)) ranges.delete(id);
+    }
+    if (operation === 'show') {
+      visible = true;
+      renderNotes();
+      setTool('select');
+      rememberSelection();
+    } else if (operation === 'control' || operation === 'refresh-control') {
+      if (!visible || printing) return { error:'Open the annotation paper first' };
+      if (operation === 'refresh-control') renderNotes();
+      const [command, args] = control;
+      if (['select','text','ink','erase'].includes(command)) {
+        if (stroke || erased) return { error:'Finish the current stroke first' };
+        setTool(command);
+      } else if (command === 'color') { color = args.value; uiChanged = true; }
+      else if (command === 'weight') { weight = args.value; uiChanged = true; }
+      else if (command === 'opacity') setPaper(cover, args.value);
+      else if (command === 'image') insertImage(args, ...defaultPosition());
+      else if (command === 'clear') {
+        cancelInteractions();
+        for (const note of [...notes.values()]) remove(note, false);
+        renderNotes();
+      }
+      else if (command === 'highlight' || command === 'underline') fromSelection(command);
+    } else if (hide && !hiding) {
+      const { scrollLeft, scrollTop } = document.scrollingElement || html();
+      visible = false;
+      detach();
+      const root = document.scrollingElement || html();
+      scrollTo({left:Math.min(scrollLeft, Math.max(0, root.scrollWidth - root.clientWidth)), top:scrollTop, behavior:'instant'});
+    } else if (operation === 'measure') {
+      if (notes.size || cover > 0 || paper) {
+        printing = true;
+        const style = html().style;
+        frozenWidth = { width:viewportWidth(), grid:bodyWidth(), source:sourceWidth(),
+          value:style.getPropertyValue('width'), priority:style.getPropertyPriority('width') };
+        style.setProperty('width', frozenWidth.width + 'px', 'important');
+        size = renderNotes();
+        if (media.size) {
+          imageReady = 'waiting';
+          decodeDeadline = Date.now() + 5000;
+          const run = ++decodeRun;
+          Promise.all(media.values()).then(results => {
+            if (run === decodeRun) imageReady = results.every(Boolean) ? 'ready' : 'error';
+          });
+        }
+      } else {
+        size = { width: innerWidth, height: baseHeight() };
+      }
+    } else if (operation === 'measure-source') {
+      printing = true;
+      detach();
+      size = { width: innerWidth, height: html().scrollHeight };
+    } else if (operation === 'check-pdf') {
+      if (imageReady === 'error' || imageReady === 'waiting' && Date.now() > decodeDeadline) {
+        return { error:'Could not render a saved image in the PDF' };
+      }
+      size = printing ? layout(true) : { width: innerWidth, height: baseHeight() };
+    } else if (operation === 'restore') {
+      if (frozenWidth) {
+        if (frozenWidth.value) html().style.setProperty('width', frozenWidth.value, frozenWidth.priority);
+        else html().style.removeProperty('width');
+        frozenWidth = null;
+      }
+      printing = false;
+      decodeRun++;
+      imageReady = 'ready';
+      if (visible) renderNotes(); else detach();
+    } else if (operation === 'refresh' && visible) {
+      renderNotes();
+    } else if (operation === 'poll' && visible && !printing) {
+      if (!host?.isConnected) renderNotes();
+      if (Date.now() - anchorRefresh > 1200 && !drag && notes.size) {
+        anchorRefresh = Date.now();
+        layout(true);
+      }
+    }
+    const edit = (operation === 'poll' || operation.endsWith('control')) && active && editorFree ? pendingEditor : undefined;
+    if (edit) pendingEditor = null;
+    const clickedOutside = operation === 'poll' && !editorFree && pageClicked;
+    if (operation === 'poll') pageClicked = false;
+    let bytes = 0, revision = 0;
+    const batch = [];
+    for (const entry of [...dirty.values()].sort((a,b) => a.revision - b.revision)) {
+      bytes += encoder.encode(JSON.stringify(entry.change)).length;
+      if (bytes > 750000) break;
+      batch.push(entry.change);
+      revision = entry.revision;
+    }
+    const changed = uiChanged;
+    if (active && ['show','poll','control','refresh-control'].includes(operation)) uiChanged = false;
+    const paperChange = dirtyPaper && (batch.length === dirty.size || dirtyPaper.revision <= revision) ? dirtyPaper : undefined;
+    if (paperChange) revision = Math.max(revision, paperChange.revision);
+    return { visible, hiding, changes:batch, revision:revision || undefined, edit, clickedOutside, more:batch.length < dirty.size,
+      paper:paperChange?.value, opacity, mode:tool, status:saveError || status, color, weight, ui_changed:changed,
+      pending:printing && imageReady === 'waiting', ...size };
+  } });
+})();

@@ -72,6 +72,9 @@
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round"/></svg>
         </button>
       </div>
+      <button id="btn-annotations" class="icon-btn" title="Show or hide annotation paper" aria-label="Annotation paper" aria-pressed="false" disabled>
+        <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 2H2.5v12h11v-4m-9-.5 2.8-.6 6.4-6.4-2.2-2.2-6.4 6.4-.6 2.8Zm5.6-7.8 2.2 2.2M5 11.5h5"/></svg>
+      </button>
       <button id="btn-browse-memory" class="icon-btn" title="Browse River memory in Shennong" aria-label="Browse River memory">
         <svg viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="m9.5 3.4 3.4-1.6 1.8 3.9-3.4 1.6zM9.8 4.1 2.9 7.3l1.2 2.6L11 6.7M3.3 8l-1.8.9m6.3-.6v5.5m0-4.1-3.4 4.1m3.4-4.1 3.4 4.1"/></svg>
       </button>
@@ -85,9 +88,6 @@
         </svg>
       </button>
       <button id="btn-ai" class="icon-btn" title="River (Ctrl+Shift+A)" aria-label="River" style="width:auto;padding:0 10px;font-weight:600">✦ <span id="assistant-name">River</span></button>
-      <input id="find-input" type="search" class="find-input" data-intercept-ctrl-w="word"
-             aria-label="Find in page" placeholder="Find in page" title="Find in page (Ctrl+F)"
-             spellcheck="false" autocomplete="off" />
       <button id="btn-downloads" class="icon-btn" title="Downloads (Ctrl+J)" aria-label="Downloads">
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span id="download-badge" class="badge" hidden>0</span>
@@ -96,6 +96,54 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6.5 2-.4 1.5-1.2.7-1.5-.4L2 6.2l1.1 1.1v1.4L2 9.8l1.4 2.4 1.5-.4 1.2.7.4 1.5h3l.4-1.5 1.2-.7 1.5.4 1.4-2.4-1.1-1.1V7.3L14 6.2l-1.4-2.4-1.5.4-1.2-.7L9.5 2z" stroke="currentColor" stroke-width="1.2" fill="none" stroke-linejoin="round"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.2" fill="none"/></svg>
       </button>
     </div>
+  <div id="annotation-ribbon" class="annotation-ribbon" role="toolbar" aria-label="Annotation tools" hidden>
+    <div role="group" aria-label="Paper mode">
+      <button type="button" data-paper="select" aria-label="Select" aria-pressed="true" title="Select, move, or resize annotations"><svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M3 1l10 8-5 .7-2 4.3L3 1z"/></svg></button>
+      <button type="button" class="paper-icon" data-paper="text" aria-label="Input" aria-pressed="false" title="Input">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5V3h10v2M8 3v10m-2 0h4"/></svg>
+      </button>
+    </div>
+    <div id="annotation-input-tools" role="group" aria-label="Input tools">
+      <button type="button" class="paper-icon" data-paper="ink" aria-label="Draw" aria-pressed="false" title="Draw">
+        <svg class="fluent-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9519 3.04712C19.5543 1.6496 17.2885 1.64967 15.8911 3.04727L3.94103 14.9987C3.5347 15.4051 3.2491 15.9162 3.116 16.4753L2.02041 21.0767C1.96009 21.3301 2.03552 21.5966 2.21968 21.7808C2.40385 21.9649 2.67037 22.0404 2.92373 21.98L7.52498 20.8845C8.08418 20.7514 8.59546 20.4656 9.00191 20.0591L18.9995 10.0604C19.6777 10.7442 19.676 11.8484 18.9943 12.5301L17.2109 14.3135C16.918 14.6064 16.918 15.0812 17.2109 15.3741C17.5038 15.667 17.9786 15.667 18.2715 15.3741L20.055 13.5907C21.3224 12.3233 21.3242 10.2693 20.0601 8.99967L20.952 8.10763C22.3493 6.71015 22.3493 4.44453 20.9519 3.04712ZM16.9518 4.10787C17.7634 3.29611 19.0795 3.29607 19.8912 4.10778C20.7028 4.91942 20.7029 6.23534 19.8913 7.04704L7.94119 18.9985C7.73104 19.2087 7.46668 19.3564 7.17755 19.4253L3.76191 20.2385L4.57521 16.8227C4.64402 16.5337 4.79168 16.2694 5.00175 16.0593L16.9518 4.10787Z"/></svg>
+      </button>
+      <button type="button" class="paper-icon" data-paper="erase" aria-label="Eraser" aria-pressed="false" title="Eraser">
+        <svg class="fluent-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M11.197 2.43934C11.7828 1.85355 12.7326 1.85355 13.3184 2.43934L17.561 6.68198C18.1468 7.26777 18.1468 8.21751 17.561 8.8033L9.36408 17.0002H14.5001C14.7763 17.0002 15.0001 17.2241 15.0001 17.5002C15.0001 17.7764 14.7763 18.0002 14.5001 18.0002H7.81974C7.40996 18.0217 6.99303 17.876 6.68003 17.5629L2.43739 13.3203C1.8516 12.7345 1.8516 11.7848 2.43739 11.199L11.197 2.43934ZM12.6112 3.14645C12.416 2.95118 12.0994 2.95118 11.9041 3.14645L5.53846 9.51212L10.4882 14.4619L16.8539 8.09619C17.0491 7.90093 17.0491 7.58435 16.8539 7.38909L12.6112 3.14645ZM9.7811 15.169L4.83135 10.2192L3.14449 11.9061C2.94923 12.1014 2.94923 12.4179 3.14449 12.6132L7.38713 16.8558C7.5824 17.0511 7.89898 17.0511 8.09424 16.8558L9.7811 15.169Z"/></svg>
+      </button>
+    </div>
+    <div id="annotation-pen-options" role="group" aria-label="Pen options" hidden>
+      <select aria-label="Pen color"><option value="#172033">Black</option><option value="#285bd4">Blue</option><option value="#c52b36">Red</option></select>
+      <select aria-label="Pen width"><option value="2">2 px</option><option value="4">4 px</option><option value="8">8 px</option></select>
+    </div>
+    <div role="group" aria-label="Add annotations">
+      <button type="button" class="paper-icon" data-paper="image" aria-label="Image" title="Image">
+        <svg class="fluent-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M14 7.5C14 8.32843 13.3284 9 12.5 9C11.6716 9 11 8.32843 11 7.5C11 6.67157 11.6716 6 12.5 6C13.3284 6 14 6.67157 14 7.5ZM13 7.5C13 7.22386 12.7761 7 12.5 7C12.2239 7 12 7.22386 12 7.5C12 7.77614 12.2239 8 12.5 8C12.7761 8 13 7.77614 13 7.5ZM3 6C3 4.34315 4.34315 3 6 3H14C15.6569 3 17 4.34315 17 6V14C17 15.6569 15.6569 17 14 17H6C4.34315 17 3 15.6569 3 14V6ZM6 4C4.89543 4 4 4.89543 4 6V14C4 14.3726 4.10191 14.7215 4.27937 15.0201L8.94868 10.432C9.53227 9.85859 10.4677 9.85859 11.0513 10.432L15.7206 15.0201C15.8981 14.7215 16 14.3726 16 14V6C16 4.89543 15.1046 4 14 4H6ZM6 16H14C14.3692 16 14.7149 15.9 15.0118 15.7256L10.3504 11.1453C10.1559 10.9542 9.84409 10.9542 9.64956 11.1453L4.98824 15.7256C5.28505 15.9 5.63085 16 6 16Z"/></svg>
+      </button>
+      <button type="button" class="paper-icon" data-paper="highlight" aria-label="Highlight" title="Highlight">
+        <svg class="fluent-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 2C3.77614 2 4 2.22386 4 2.5V6.5C4 6.77614 4.22386 7 4.5 7H15.5C15.7761 7 16 6.77614 16 6.5V2.5C16 2.22386 16.2239 2 16.5 2C16.7761 2 17 2.22386 17 2.5V6.5C17 7.15311 16.5826 7.70873 16 7.91465V9C16 10.1046 15.1046 11 14 11V13.0729C14 13.8305 13.572 14.523 12.8944 14.8618L6.72361 17.9472C6.56861 18.0247 6.38454 18.0164 6.23713 17.9253C6.08973 17.8342 6 17.6733 6 17.5V11C4.89543 11 4 10.1046 4 9V7.91465C3.4174 7.70873 3 7.15311 3 6.5V2.5C3 2.22386 3.22386 2 3.5 2ZM5 8V9C5 9.55228 5.44772 10 6 10H14C14.5523 10 15 9.55228 15 9V8H5ZM7 11V16.691L12.4472 13.9674C12.786 13.798 13 13.4517 13 13.0729V11H7Z"/></svg>
+      </button>
+      <button type="button" class="paper-icon" data-paper="underline" aria-label="Underline" title="Underline">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.5v5a3.5 3.5 0 0 0 7 0v-5M3 13.5h10"/></svg>
+      </button>
+    </div>
+    <select id="annotation-opacity" aria-label="Paper opacity" title="Set paper background opacity">
+      <option value="100" aria-label="100% opaque">&#x25CF;</option>
+      <option value="75" aria-label="75% opaque">&#x25D5;</option>
+      <option value="50" aria-label="50% opaque">&#x25D1;</option>
+      <option value="25" aria-label="25% opaque">&#x25D4;</option>
+      <option value="0" aria-label="Transparent">&#x25CB;</option>
+    </select>
+    <button type="button" id="annotation-clear" title="Clear annotations on this page">Clear</button>
+    <div id="annotation-clear-confirm" role="group" aria-label="Confirm clearing annotations" hidden>
+      <span>Clear all annotations on this page?</span>
+      <button type="button" id="annotation-clear-yes">Clear all</button>
+      <button type="button" id="annotation-clear-no">Cancel</button>
+    </div>
+    <span id="annotation-status" role="status"></span>
+    <input id="annotation-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif" hidden>
+  </div>
+    <input id="find-input" type="search" class="find-input" data-intercept-ctrl-w="word"
+           aria-label="Find in page" placeholder="Find ..." spellcheck="false" autocomplete="off" />
   </header>
 
   <div class="main">
@@ -170,6 +218,7 @@
     <div class="monitor-picker-actions"><button id="monitor-picker-cancel" type="button" class="text-btn">Cancel</button><button id="monitor-picker-apply" type="button" class="text-btn">Save and span</button></div>
   </section>
 </div>
+<script src="annotation-image.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

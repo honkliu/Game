@@ -148,6 +148,32 @@ kbd {
 
 .nav-btns { display: flex; gap: 0; }
 
+.annotation-ribbon {
+  display: flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 54vw;
+  max-height: 34px; gap: 5px; padding: 1px 3px; white-space: nowrap;
+  overflow-x: auto; scrollbar-width: thin;
+  font: var(--text-xs);
+}
+.header:has(.annotation-ribbon:not([hidden])) .omnibox { min-width: 72px; }
+.annotation-ribbon[hidden], .annotation-ribbon [hidden] { display: none; }
+.annotation-ribbon [role=group] { display: flex; gap: 3px; align-items: center; }
+#annotation-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; flex-shrink: 2; }
+#annotation-status:empty { display: none; }
+.annotation-ribbon [role=group][hidden] { display: none; }
+.annotation-ribbon:has(#annotation-clear-confirm:not([hidden])) > :not(#annotation-clear-confirm) { display: none; }
+.annotation-ribbon button, .annotation-ribbon select {
+  padding: 4px 7px; color: inherit; background: var(--bg-surface);
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); font: inherit;
+}
+.annotation-ribbon button:hover { border-color: var(--accent); }
+.annotation-ribbon .paper-icon { width: 28px; display: inline-grid; place-items: center; padding-inline: 0; }
+.annotation-ribbon .paper-icon[hidden] { display: none; }
+.paper-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor;
+  stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.paper-icon .fluent-icon { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+.annotation-ribbon button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 650; }
+#annotation-status { color: var(--fg-muted); }
+
 .icon-btn {
   width: 28px; height: 28px;
   display: inline-flex; align-items: center; justify-content: center;
@@ -172,7 +198,7 @@ kbd {
 }
 
 .omnibox {
-  flex: 1 1 auto;
+  flex: 0.8 1 0;
   min-width: 0;
   height: var(--omnibox-h);
   display: flex;
@@ -219,8 +245,9 @@ kbd {
 .header-right { display: flex; align-items: center; gap: 0; }
 
 .find-input {
-  width: clamp(100px, 15vw, 200px);
-  min-width: 80px;
+  margin-inline-start: auto;
+  width: clamp(40px, 6vw, 80px);
+  min-width: 0;
   height: 26px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);

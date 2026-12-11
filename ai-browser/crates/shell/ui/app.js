@@ -375,8 +375,21 @@ import { bridge } from './sidebar/mcp.js';
   let displayedTabId = null;
   const rememberPage = $('#btn-remember-page');
   const exportPdf = $('#btn-export-pdf');
+  const annotations = $('#btn-annotations');
+  const annotationRibbon = $('#annotation-ribbon');
+  const annotationFile = $('#annotation-file');
+  const annotationClear = $('#annotation-clear');
+  const annotationClearConfirm = $('#annotation-clear-confirm');
+  const penOptions = $('#annotation-pen-options');
+  const paperOpacity = $('#annotation-opacity');
+  const [penColor, penWeight] = penOptions.querySelectorAll('select');
+  let annotationTab, annotationImageTab, annotationClearTarget;
+  const annotationPage = () => state.canvas
+    ? state.tabs.find(tab => tab.id === state.canvas.cells.find(cell => cell.focused)?.tab_id)
+    : activeTab();
   let rememberingPage = false;
   let exportingPdf = false;
+  let togglingAnnotations = false;
   function updateChrome() {
     const t = activeTab();
     const changed = displayedTabId !== (t?.id ?? null);
@@ -391,11 +404,19 @@ import { bridge } from './sidebar/mcp.js';
     $('#zoom-label').textContent = `${Math.round(((t && t.zoom) || 1) * 100)}%`;
     const bookmarked = t && state.bookmarks ? state.bookmarks.has(t.url) : false;
     el.star.setAttribute('aria-pressed', String(!!bookmarked));
-    const page = state.canvas
-      ? state.tabs.find(tab => tab.id === state.canvas.cells.find(cell => cell.focused)?.tab_id)
-      : t;
+    const page = annotationPage();
     rememberPage.disabled = rememberingPage || !/^https?:\/\//i.test(page?.url || '');
     exportPdf.disabled = exportingPdf || !/^https?:\/\//i.test(page?.url || '');
+    annotations.disabled = togglingAnnotations || exportingPdf || !/^https?:\/\//i.test(page?.url || '');
+    annotations.setAttribute('aria-pressed', String(!!page?.annotation_visible));
+    annotationRibbon.hidden = !page?.annotation_visible;
+    if (!page?.annotation_visible || annotationClearTarget &&
+        (annotationClearTarget.id !== page.id || annotationClearTarget.url !== page.url)) {
+      annotationClearConfirm.hidden = true;
+      annotationClear.hidden = false;
+      annotationClearTarget = null;
+    }
+    annotationTab = page?.id;
     const active = state.downloads.filter((d) => d.state === 'in_progress').length;
     el.downloadBadge.hidden = active === 0;
     el.downloadBadge.textContent = String(active);
@@ -769,7 +790,7 @@ import { bridge } from './sidebar/mcp.js';
 
   function renderFind(r) {
     el.findInput.setAttribute('aria-invalid', String(!!el.findInput.value && !r.total));
-    el.findInput.title = r.error || (el.findInput.value ? `${r.active || 0}/${r.total || 0}` : 'Find in page (Ctrl+F)');
+    el.findInput.title = r.error || (el.findInput.value ? `${r.active || 0}/${r.total || 0}` : '');
   }
 
   function openFind(query) {
@@ -783,7 +804,7 @@ import { bridge } from './sidebar/mcp.js';
     ++findSeq;
     el.findInput.value = '';
     el.findInput.removeAttribute('aria-invalid');
-    el.findInput.title = 'Find in page (Ctrl+F)';
+    el.findInput.removeAttribute('title');
     searchedTabs.delete(activeTab()?.id);
     invoke('shell_page_find', { operation: 'stop' }).catch(() => {});
   }
@@ -903,6 +924,82 @@ import { bridge } from './sidebar/mcp.js';
   el.reload.addEventListener('click', () => invoke('shell_page_navigation', { operation: 'reload' }));
   el.star.addEventListener('click', () => invoke('shell_bookmark', { operation: 'toggle' }));
   el.downloadsBtn.addEventListener('click', () => invoke('shell_ui', { operation: 'shortcut', name: 'open_downloads' }));
+  annotations.addEventListener('click', async () => {
+    togglingAnnotations = true;
+    updateChrome();
+    try {
+      await invoke('shell_ui', { operation: 'shortcut', name: 'annotation_toggle' });
+    } catch (error) {
+      toast(error.message || String(error));
+    } finally {
+      togglingAnnotations = false;
+      updateChrome();
+    }
+  });
+  const paperTool = (tool, args = {}) => invoke('shell_ui', {
+    operation:'shortcut', name:'annotation_tool', args:{ tool, ...args },
+  }).catch(error => toast(error.message || String(error)));
+  const closeClearConfirmation = () => {
+    annotationClearConfirm.hidden = true;
+    annotationClear.hidden = false;
+    annotationClearTarget = null;
+  };
+  annotationClear.addEventListener('click', () => {
+    const page = annotationPage();
+    if (!page) return;
+    annotationClearTarget = {id:page.id, url:page.url};
+    annotationClear.hidden = true;
+    annotationClearConfirm.hidden = false;
+    $('#annotation-clear-yes').focus();
+  });
+  $('#annotation-clear-no').addEventListener('click', () => {
+    closeClearConfirmation();
+    annotationClear.focus();
+  });
+  $('#annotation-clear-yes').addEventListener('click', () => {
+    const page = annotationPage();
+    const target = annotationClearTarget;
+    closeClearConfirmation();
+    if (page?.id === target?.id && page?.url === target?.url && !annotationRibbon.hidden) {
+      void paperTool('clear', {tab_id:target.id, url:target.url});
+    }
+  });
+  annotationRibbon.addEventListener('pointerdown', event => {
+    if (event.target.closest('button')) event.preventDefault();
+  });
+  annotationRibbon.addEventListener('click', event => {
+    const tool = event.target.closest('[data-paper]')?.dataset.paper;
+    if (!tool) return;
+    if (tool === 'image') {
+      annotationImageTab = annotationTab;
+      annotationFile.click();
+    } else void paperTool(tool);
+  });
+  annotationFile.addEventListener('change', async () => {
+    const file = annotationFile.files[0], tab = annotationImageTab;
+    annotationFile.value = '';
+    if (!file) return;
+    try {
+      const image = await globalThis.__riverAnnotationImage(file);
+      if (tab === annotationTab && !annotationRibbon.hidden) await paperTool('image', image);
+    } catch (error) { toast(error.message || String(error)); }
+  });
+  penColor.addEventListener('change', () => void paperTool('color', { value:penColor.value }));
+  penWeight.addEventListener('change', () => void paperTool('weight', { value:Number(penWeight.value) }));
+  paperOpacity.addEventListener('change', () => void paperTool('opacity', { value:Number(paperOpacity.value) }));
+  on('annotation.mode', p => {
+    if (p.tab_id !== annotationTab) return;
+    for (const button of annotationRibbon.querySelectorAll('button[aria-pressed]')) {
+      const tool = button.dataset.paper;
+      button.setAttribute('aria-pressed', String(tool === 'text' ? p.mode !== 'select' : tool === p.mode));
+    }
+    annotationRibbon.querySelector('[data-paper="erase"]').hidden = p.mode === 'select';
+    penOptions.hidden = p.mode !== 'ink';
+    penColor.value = p.color;
+    penWeight.value = p.weight;
+    paperOpacity.value = p.opacity;
+    $('#annotation-status').textContent = p.status || '';
+  });
   $('#btn-browse-memory').addEventListener('click', async () => {
     try {
       const current = await invoke('shell_agent', { operation: 'state_get' });

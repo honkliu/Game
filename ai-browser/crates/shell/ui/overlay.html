@@ -7,6 +7,30 @@
 <style>
   html, body { background: transparent; }
   body { overflow: hidden; }
+  .overlay-root.is-inline-annotation { border-radius: 0; }
+  .annotation-editor { box-sizing: border-box; height: 100%; padding: 6px; display: flex;
+    flex-direction: column; gap: 4px; border: 1px solid #d5ba69; border-radius: 4px;
+    background: #fff8df; color: #372b16; }
+  .annotation-editor label { font-weight: 600; }
+  .annotation-editor textarea { flex: 1; min-height: 0; resize: none; padding: 6px;
+    font: inherit; color: inherit; background: #fffdf6; border: 1px solid #d5ba69; border-radius: 4px; }
+  .annotation-editor.annotation-inline { padding: 0; background: #f6f8fa; border-color: #a5b9ce; border-radius: 0; }
+  .annotation-inline::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 12px;
+    background: linear-gradient(#edf5fc, #d6e8f7); border-bottom: 1px solid #b9cddd; pointer-events: none; }
+  .annotation-move-handle { position: absolute; top: 0; left: 0; right: 15px; height: 12px;
+    border: 0; padding: 0; background: transparent; cursor: grab; touch-action: none; }
+  .annotation-move-handle::after { content: ''; display: block; width: 24px; height: 4px; margin: auto;
+    background: radial-gradient(#9cb5ca 1px, transparent 1px) 0 0/4px 4px; }
+  .annotation-inline textarea { padding: 19px 10px 8px; border: 0; outline: 0;
+    font: 14px/1.35 system-ui,sans-serif; background: transparent; color: #242424; }
+  .annotation-width-handle { position: absolute; top: 0; right: 0; width: 15px; height: 12px;
+    background: linear-gradient(#edf5fc, #d6e8f7); border: 0; cursor: ew-resize; touch-action: none; }
+  .annotation-width-handle::after { content: '\2194'; color: #6388aa; font: 10px/10px system-ui,sans-serif; }
+  .annotation-preview { width: 100%; height: 40%; min-height: 0; object-fit: contain; }
+  .annotation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+  .annotation-actions[hidden] { display: none; }
+  .annotation-editor [role=alert] { font-size: 11px; }
+  .annotation-actions .text-btn { color: #493719; }
 </style>
 </head>
 <body>
@@ -14,6 +38,7 @@
      hidden (0x0) when closed. Everything here must be transparent when empty so
      the page behind shows through. -->
 <div id="root" class="overlay-root is-transparent"></div>
+<script src="annotation-image.js"></script>
 <script type="module" src="overlay.js"></script>
 </body>
 </html>

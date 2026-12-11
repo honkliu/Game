@@ -1031,7 +1031,9 @@ impl AppState {
         self.ai.selections.insert(tab.0, sel);
         self.ai_notify(BrowserEvent::SelectionChanged { document: key.document_token(), selected_chars: chars });
         self.agent_context_changed();
-        let usable = self.ai.config.flags.selection_toolbar && self.ai.availability().is_ok();
+        let usable = !self.annotations_visible(tab)
+            && self.ai.config.flags.selection_toolbar
+            && self.ai.availability().is_ok();
         let free = matches!(self.overlay_rect, Overlay::Closed) || self.ai.toolbar_open;
         if let (true, true, Some(rect)) = (usable, free, rect) {
             self.ai_show_toolbar(tab, rect);
@@ -1080,12 +1082,36 @@ impl AppState {
     }
 
     /// Show an overlay surface at a rect and tell the overlay page what it is.
-    fn place_overlay(&mut self, which: Overlay, kind: &str, focus: bool) {
+    pub(super) fn place_overlay(&mut self, which: Overlay, kind: &str, focus: bool) {
+        if kind != "annotation" {
+            self.annotation_editor = None;
+        }
         let (size, scale) = self.viewport();
         let l = layout::compute(size, scale, self.settings.tabs(), self.panel, which);
         self.overlay_rect = which;
         if let Some(ov) = self.overlay.as_ref() {
             let _ = ov.set_bounds(layout::rect(l.overlay_x, l.overlay_y, l.overlay_w, l.overlay_h));
+            #[cfg(windows)]
+            if kind == "annotation" {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                };
+                use wry::WebViewExtWindows;
+
+                // A page opened after the overlay can otherwise cover its focused editor.
+                let _ = unsafe {
+                    SetWindowPos(
+                        HWND(ov.hwnd().0),
+                        Some(HWND_TOP),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    )
+                };
+            }
             let _ = ov.set_visible(true);
             if focus {
                 let _ = ov.focus();
@@ -1405,6 +1431,7 @@ impl AppState {
     }
 
     pub(super) fn ai_on_activated(&mut self, id: TabId) {
+        self.annotation_activated(id);
         self.ai_hide_toolbar();
         let document = self.ai.identity.current(id.0).map(|k| k.document_token());
         self.ai_notify(BrowserEvent::TabActivated { tab_id: id.0, document });
@@ -1413,6 +1440,7 @@ impl AppState {
     }
 
     pub(super) fn ai_on_tab_closed(&mut self, id: TabId) {
+        self.annotation_navigation(id);
         let stale = self.ai.answers.invalidate_tab(id.0);
         if !stale.is_empty() {
             self.emit("ai.answer.stale", json!({ "turn_ids": stale, "status": "closed" }));

@@ -455,6 +455,11 @@ impl AppState {
 impl AppState {
     pub(super) fn wv_ui_ready(&mut self) -> Result<Option<Value>, String> {
         if self.wv_api_caller().surface == Some(Surface::Overlay) {
+            if let Some(payload) = self.annotation_editor_payload() {
+                self.emit_raw("overlay", "overlay.state", json!({"open":true,"kind":"annotation"}));
+                self.emit_raw("overlay", "annotation.edit", payload);
+                return Ok(None);
+            }
             let kind = match self.overlay_rect {
                 Overlay::Closed if self.panel == Panel::History => Some("full_page"),
                 Overlay::Closed => None,

@@ -237,13 +237,13 @@ export async function launch({ modelPort, debugPort = 9444, withProvider = true,
     child, browser, ctx, shell, profile, data, find, output: () => output,
     invoke: (cmd, payload = {}) => shell.evaluate(([c, p]) => window.__shell.invoke(c, p), [cmd, payload]),
     pageWith: async (urlRe, timeout) => find(urlRe, timeout),
-    async close() {
+    async close({ keepProfile = false } = {}) {
       try { await browser.close(); } catch {}
       if (child.exitCode === null && child.signalCode === null) {
         await new Promise(resolve => { child.once('exit', resolve); child.kill(); });
       }
       await stopMemoryService(data);
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      if (!keepProfile) fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     },
   };
   return app;
@@ -261,11 +261,12 @@ export async function run(cases) {
 }
 
 /** Hit-test native sibling views inside this process's window without moving the desktop pointer. */
-export async function nativeHitBounds(page, selector, pid) {
-  const { x, y, w, h } = await page.evaluate(sel => {
-    const r = document.querySelector(sel).getBoundingClientRect();
+export async function nativeHitBounds(page, target, pid) {
+  const { x, y, w, h } = await page.evaluate(target => {
+    if (typeof target !== 'string') return { ...target, w: innerWidth, h: innerHeight };
+    const r = document.querySelector(target).getBoundingClientRect();
     return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: innerWidth, h: innerHeight };
-  }, selector);
+  }, target);
   const ps = `
 Add-Type -TypeDefinition @'
 using System;
