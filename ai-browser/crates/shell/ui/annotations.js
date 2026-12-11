@@ -57,6 +57,7 @@
       overflow-wrap:anywhere; pointer-events:auto; cursor:default; touch-action:none; }
     .note.ink { background:none; border-color:transparent; padding:0; }
     .note.text { background:rgb(246 248 250 / 90%); border-color:transparent; border-radius:0; color:#242424; }
+    :host(.texting) .note.text { cursor:text; }
     .note.text:is(:hover,:focus-within,.is-selected) { border-color:#a5b9ce; }
     .note.ink svg { display:block; width:100%; height:100%; overflow:visible; pointer-events:none; }
     .note.image canvas { display:block; width:100%; height:auto; pointer-events:none; }
@@ -72,7 +73,7 @@
     .corner { right:-8px; bottom:-8px; cursor:nwse-resize; }
     .note.text > :is(.grip,.corner) { top:-12px; bottom:auto; height:12px;
       padding:0; border:1px solid #a5b9ce; border-radius:0; background:linear-gradient(#edf5fc,#d6e8f7); }
-    .note.text > .grip { left:-1px; right:14px; width:auto; }
+    .note.text > .grip { left:-1px; right:14px; width:auto; cursor:move; }
     .note.text > .grip::after { content:''; display:block; width:24px; height:4px; margin:auto;
       background:radial-gradient(#9cb5ca 1px,transparent 1px) 0 0/4px 4px; }
     .note.text > .corner { right:-1px; width:15px; cursor:ew-resize; border-left:0; }
@@ -691,18 +692,36 @@
     button.style.top = clamp(y, 0, Math.max(0, innerHeight - h)) - top - card.clientTop + 'px';
   }
 
-  function edit(note, existing, card = cards.get(note.id)) {
+  function edit(note, existing, card = cards.get(note.id), caret, clickX) {
     if (printing) return;
     const r = card?.getBoundingClientRect();
     const width = Math.min(innerWidth, paperWidth(), note.w || Math.min(290, Math.max(150, bodyWidth() * 0.26)));
+    const noteTop = r?.top ?? note.y - scrollY;
+    const header = existing && (note.kind || 'text') === 'text' ? 12 : 0;
     pendingEditor = {
-      note, existing, left: r?.left ?? clamp(note.x * (note.absoluteX ? 1 : bodyWidth()), 0, paperWidth() - width) - scrollX,
-      top: r?.top ?? note.y - scrollY, width, height: Math.max(note.kind === 'image' ? 154 : 54, r?.height || 0),
-      scrollX, scrollY,
+      note, existing, left: r?.left ?? clickX ?? clamp(note.x * (note.absoluteX ? 1 : bodyWidth()), 0, paperWidth() - width) - scrollX,
+      top: noteTop - header, noteTop, width,
+      height: Math.max(note.kind === 'image' ? 154 : 54, (r?.height || 0) + header),
+      scrollX, scrollY, caret,
     };
     if (!existing && note.kind === 'text') {
       tip.textContent = '';
     }
+  }
+
+  function textCaret(card, event) {
+    const text = card.querySelector('.note-text');
+    if (!text || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+    const root = card.getRootNode();
+    const position = document.caretPositionFromPoint?.(event.clientX, event.clientY, {shadowRoots:[root]});
+    const fallback = !position && document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    const container = position?.offsetNode || fallback?.startContainer;
+    const offset = position?.offset ?? fallback?.startOffset;
+    if (!container || !text.contains(container)) return;
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    range.setEnd(container, offset);
+    return range.toString().length;
   }
 
   function fresh(x, y, extra = {}) {
@@ -718,7 +737,7 @@
     const w = clamp(Math.min(innerWidth - e.clientX, paperWidth() - x), 96, width);
     const left = Math.min(x, Math.max(scrollX, scrollX + innerWidth - w));
     const note = fresh(left, e.clientY + scrollY, { w });
-    edit(note, false);
+    edit(note, false, undefined, undefined, e.clientX);
   }
 
   function rememberSelection() {
@@ -752,6 +771,14 @@
 
   function record(change) {
     dirty.set(change.id, { change, revision: ++sequence });
+  }
+
+  function sameNote(a, b) {
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length &&
+      keys.every(key => Object.prototype.hasOwnProperty.call(b, key) &&
+        (a[key] === b[key] || a[key] && b[key] && typeof a[key] === 'object' &&
+          typeof b[key] === 'object' && JSON.stringify(a[key]) === JSON.stringify(b[key])));
   }
 
   function put(note, redraw = true) {
@@ -1084,7 +1111,7 @@
       }
       const open = e => {
         if (!e.isTrusted || drag?.moved || e.target.closest('button') || kind === 'ink') return;
-        edit(notes.get(note.id), true);
+        edit(notes.get(note.id), true, card, textCaret(card, e));
       };
       card.addEventListener(kind === 'image' ? 'dblclick' : 'click', e => {
         if (tool === 'text' && isTap(e)) open(e);
@@ -1250,7 +1277,11 @@
       return { error:'Finish the current annotation before exporting' };
     }
     if (['show','measure','measure-remember','refresh','refresh-control'].includes(operation)) {
-      notes = new Map(saved.slice(0, MAX_NOTES).map(note => [note.id, note]));
+      const previous = notes;
+      notes = new Map(saved.slice(0, MAX_NOTES).map(note => {
+        const old = previous.get(note.id);
+        return [note.id, old && sameNote(old, note) ? old : note];
+      }));
       for (const note of notes.values()) lastOrder = Math.max(lastOrder, note.order || 0);
       for (const note of changes) {
         if (note.removed) notes.delete(note.id); else notes.set(note.id, note);

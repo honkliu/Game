@@ -365,14 +365,14 @@ impl AppState {
 
             ("shell_ui", "shortcut") => {
                 let name = p.get("name").and_then(Value::as_str).unwrap_or("");
-                if matches!(name, "annotation_commit" | "annotation_fit") {
+                if matches!(name, "annotation_commit" | "annotation_fit" | "annotation_selection") {
                     if self.wv_api_caller().surface != Some(Surface::Overlay) {
                         return Err("This command is only available from the note editor".into());
                     }
-                    return if name == "annotation_fit" {
-                        self.wv_annotation_fit(&p["args"])
-                    } else {
-                        self.wv_annotation_commit(&p["args"])
+                    return match name {
+                        "annotation_fit" => self.wv_annotation_fit(&p["args"]),
+                        "annotation_selection" => self.wv_annotation_selection(&p["args"]),
+                        _ => self.wv_annotation_commit(&p["args"]),
                     };
                 }
                 if name == "annotation_tool" {

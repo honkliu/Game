@@ -32,14 +32,14 @@ pub fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// What the page last said is selected in one tab. **Page-provenance**: it came
-/// from script running in the page, so it is never executed, and only ever
-/// used as the text of a question the user chose to ask.
+/// Selected text in one tab, from either the page or its annotation editor.
+/// It is untrusted data and is never executed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Selection {
     pub text: String,
     /// `[left, top, width, height]` in CSS pixels of the page viewport.
     pub rect: Option<[f64; 4]>,
+    pub annotation: bool,
 }
 
 impl Selection {
@@ -67,7 +67,7 @@ impl Selection {
             }
             Some(out)
         });
-        Some(Selection { text, rect })
+        Some(Selection { text, rect, annotation: false })
     }
 }
 

@@ -50,7 +50,7 @@ import { bridge } from './sidebar/mcp.js';
   }
 
   let finishAnnotation, annotationEditorEvents;
-  function openAnnotation({ text, existing, kind, image, session }) {
+  function openAnnotation({ text, existing, kind, image, session, caretOnly = false, caret, pageZoom = 1 }) {
     annotationEditorEvents?.abort();
     const inline = kind !== 'image';
     root.className = inline ? 'overlay-root is-transparent is-inline-annotation' : 'overlay-root';
@@ -77,7 +77,10 @@ import { bridge } from './sidebar/mcp.js';
     const picker = form.querySelector('input');
     const pick = form.querySelector('[data-image]');
     const save = form.querySelector('[type=submit]');
+    const zoom = Number.isFinite(pageZoom) ? pageZoom : 1;
     form.classList.toggle('annotation-inline', inline);
+    form.classList.toggle('annotation-caret', inline && caretOnly);
+    if (inline) form.style.setProperty('--annotation-zoom', zoom);
     if (inline) form.querySelector('.annotation-actions').hidden = true;
     const message = value => { error.textContent = value; error.hidden = !value; };
     const show = value => {
@@ -90,7 +93,24 @@ import { bridge } from './sidebar/mcp.js';
     if (kind === 'image' && image) show(image);
     input.value = text || '';
     input.focus();
-    input.setSelectionRange(input.value.length, input.value.length);
+    const at = Number.isInteger(caret) ? Math.min(caret, input.value.length) : input.value.length;
+    input.setSelectionRange(at, at);
+    let lastSelection;
+    const reportSelection = () => {
+      if (!form.isConnected || document.activeElement !== input || !document.hasFocus()) return;
+      const selected = input.value.slice(input.selectionStart, input.selectionEnd);
+      if (selected === lastSelection) return;
+      lastSelection = selected;
+      void invoke('shell_ui', {
+        operation:'shortcut', name:'annotation_selection', args:{session, text:selected},
+      }).catch(() => {});
+    };
+    input.addEventListener('select', reportSelection);
+    input.addEventListener('input', reportSelection);
+    input.addEventListener('focus', reportSelection);
+    annotationEditorEvents = new AbortController();
+    document.addEventListener('selectionchange', reportSelection, {signal:annotationEditorEvents.signal});
+    setTimeout(reportSelection, 0);
     remove.hidden = !existing;
     let saving = false, preparing = false, replacement, finishAfterLoad = false;
     const load = async file => {
@@ -197,7 +217,7 @@ import { bridge } from './sidebar/mcp.js';
       });
       const resizeFromPointer = event => {
         if (drag?.id !== event.pointerId) return;
-        const width = Math.max(96, Math.round(drag.width + event.screenX - drag.x));
+        const width = Math.max(Math.round(24 * zoom), Math.round(drag.width + event.screenX - drag.x));
         if (width === drag.requested) return;
         drag.requested = width;
         resize({width});
@@ -212,10 +232,11 @@ import { bridge } from './sidebar/mcp.js';
       });
       let fittedHeight;
       const fit = () => {
+        if (caretOnly) return;
         const scroll = input.scrollTop;
         input.style.flex = 'none';
         input.style.height = '0';
-        const height = Math.max(54, Math.min(650, input.scrollHeight + 2));
+        const height = Math.max(Math.round(54 * zoom), Math.min(650, input.scrollHeight + 2));
         input.style.removeProperty('height');
         input.style.removeProperty('flex');
         input.scrollTop = scroll;
@@ -224,8 +245,21 @@ import { bridge } from './sidebar/mcp.js';
           resize({height});
         }
       };
+      let expanding = false;
+      const expand = () => {
+        if (!caretOnly || expanding || !input.value) return;
+        expanding = true;
+        pending = pending.then(async () => {
+          await invoke('shell_ui', {operation:'shortcut', name:'annotation_fit', args:{session, expand:true}});
+          if (!form.isConnected) return;
+          caretOnly = false;
+          form.classList.remove('annotation-caret');
+          fit();
+        }).catch(failure => message(failure.message || String(failure)))
+          .finally(() => { expanding = false; });
+      };
       const autosave = () => {
-        fit();
+        if (caretOnly) expand(); else fit();
         clearTimeout(timer);
         if (!composing) timer = setTimeout(() => { if (!saving) submit({text:input.value}, true); }, 140);
       };
@@ -238,7 +272,6 @@ import { bridge } from './sidebar/mcp.js';
       const finishOnBlur = () => {
         if (form.isConnected) finish(true);
       };
-      annotationEditorEvents = new AbortController();
       window.addEventListener('blur', finishOnBlur, {signal:annotationEditorEvents.signal});
       window.addEventListener('resize', fit, {signal:annotationEditorEvents.signal});
     }

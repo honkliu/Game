@@ -147,11 +147,12 @@
   function focusHost(e) {
     if (e && e.isTrusted === false) return;
     var now = Date.now();
-    if (now - focusAt < 250) return;
+    if (e.type !== 'mousedown' && now - focusAt < 250) return;
     focusAt = now;
     post({ ai: 'focus' });
   }
   document.addEventListener('mousedown', focusHost, true);
+  document.addEventListener('keydown', focusHost, true);
   // Ctrl+wheel (and touchpad pinch, which arrives the same way) zooms the page. The
   // runtime's own gesture is off, so the host applies the zoom to this tab.
   window.addEventListener('wheel', function (e) {

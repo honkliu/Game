@@ -206,7 +206,7 @@ process.exitCode = await run([['annotation paper exports both the marked-up page
       'the focused editor opens at the click, not in a separate fixed panel');
     assert.equal(await editor.inputValue(), '');
     assert.equal(await overlay.locator('.annotation-inline').evaluate(el => getComputedStyle(el).backgroundColor),
-      'rgb(246, 248, 250)');
+      'rgba(0, 0, 0, 0)');
     if (process.platform === 'win32') {
       const {x,y,w,h} = await overlay.evaluate(() =>
         ({x:window.screenX, y:window.screenY, w:innerWidth, h:innerHeight}));
@@ -222,12 +222,14 @@ process.exitCode = await run([['annotation paper exports both the marked-up page
     await editor.fill('First line\nSecond line\nThird line\nFourth line');
     await overlay.waitForFunction(h => innerHeight > h + 24, emptyHeight);
     await editor.fill('Initial text');
-    await overlay.waitForFunction(h => innerHeight <= h + 2, emptyHeight);
+    await overlay.waitForFunction(() => innerHeight <= 56);
     await page.mouse.click(100, 235);
     await overlay.waitForFunction(y =>
       document.activeElement?.getAttribute('aria-label') === 'Note' && document.activeElement.value === '' &&
       Math.abs(window.screenY - y) < 3, pageOrigin[1] + 235);
     await overlay.keyboard.type('Second click, second note');
+    await overlay.waitForFunction(() => innerWidth >= 96 && !document.querySelector('.annotation-caret'));
+    await overlay.mouse.move(20, 25);
     const initialEditorWidth = await overlay.evaluate(() => innerWidth);
     const resizeHandle = overlay.getByRole('button', {name:'Resize annotation'});
     const handleBounds = await resizeHandle.boundingBox();
@@ -265,7 +267,7 @@ process.exitCode = await run([['annotation paper exports both the marked-up page
     let resizedEditor = await card('Text annotation', box, 'Second click, second note');
     assert.ok(Math.abs((resizedEditor[2] - resizedEditor[0]) - initialEditorWidth) <= 2);
     assert.ok(Math.abs(resizedEditor[0] - (activeBefore[0] - pageOrigin[0] + 35)) <= 3 &&
-      Math.abs(resizedEditor[1] - (activeBefore[1] - pageOrigin[1] + 25)) <= 3,
+      Math.abs(resizedEditor[1] - (activeBefore[1] - pageOrigin[1] + 25 + 12)) <= 3,
       'the moved editor must commit its on-screen position');
     await page.mouse.move(...center(resizedEditor));
     const finishedGrip = await card('Text annotation', (cdp, el) => box(cdp,

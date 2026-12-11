@@ -997,6 +997,13 @@ impl AppState {
             self.wv_page_zoom_step(tab, action);
             return;
         }
+        if serde_json::from_str::<Value>(raw).ok()
+            .and_then(|value| value.get("ai").and_then(Value::as_str).map(str::to_owned))
+            .as_deref() == Some("focus")
+            && self.ai.selections.get(&tab.0).is_some_and(|selection| selection.annotation)
+        {
+            self.ai_clear_selection(tab);
+        }
         if self.canvas_probe(tab, raw) {
             return;
         }
@@ -1019,6 +1026,11 @@ impl AppState {
 
     pub(super) fn ai_on_selection(&mut self, tab: TabId, sel: Selection) {
         if sel.text.trim().is_empty() {
+            if !sel.annotation && !self.has_native_pdf(tab)
+                && self.ai.selections.get(&tab.0).is_some_and(|selection| selection.annotation)
+            {
+                return;
+            }
             self.ai_clear_selection(tab);
             return;
         }
@@ -1122,6 +1134,19 @@ impl AppState {
 
     /// Ctrl+Shift+A / the header button: toggle the docked AI side pane.
     pub(super) fn ai_open_ask(&mut self) {
+        if self.annotation_editor.is_some() {
+            let tab = self.wv_page_target(&json!({})).ok().or(self.active);
+            if let Some(tab) = tab {
+                match self.finish_annotation_first(tab, super::annotations::Finish::AskAi) {
+                    Ok(true) => return,
+                    Ok(false) => {}
+                    Err(error) => {
+                        self.emit("shell.toast", json!({"text":error}));
+                        return;
+                    }
+                }
+            }
+        }
         self.ai.toolbar_open = false;
         if self.panel == Panel::Ai {
             self.set_panel(Panel::None);

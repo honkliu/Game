@@ -2342,7 +2342,7 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
                 if s.live.get(&tab).and_then(|live| live.native_pdf.as_ref())
                     .is_some_and(|pdf| pdf.id == generation && pdf.selection_request() == request) {
                     match result {
-                        Ok(text) => s.ai_on_selection(tab, crate::ai::session::Selection { text, rect }),
+                        Ok(text) => s.ai_on_selection(tab, crate::ai::session::Selection { text, rect, annotation: false }),
                         Err(error) => {
                             s.note(format!("Native PDF selection: {error}"));
                             s.ai_clear_selection(tab);

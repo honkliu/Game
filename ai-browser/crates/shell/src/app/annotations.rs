@@ -36,6 +36,11 @@ pub(super) struct Editor {
     original_y: f64,
     original_dy: f64,
     moved_position: Option<(f64, f64, f64)>,
+    caret_only: bool,
+    caret: Option<usize>,
+    zoom: f64,
+    expanded_width: i32,
+    note_offset_y: i32,
     #[cfg(windows)]
     move_anchor: Option<(i64, i32, i32, f64, f64)>,
     pub(super) finish: Option<Finish>,
@@ -48,13 +53,14 @@ pub(super) enum Finish {
     Remember(u64),
     Tool(u64, Control),
     Fit,
+    AskAi,
 }
 
 impl Finish {
     pub(super) fn request(self) -> Option<u64> {
         match self {
             Self::Hide(req) | Self::Export(req) | Self::Remember(req) | Self::Tool(req, _) => Some(req),
-            Self::Fit => None,
+            Self::Fit | Self::AskAi => None,
         }
     }
 }
@@ -234,7 +240,8 @@ impl AppState {
         self.annotation_editor.as_ref().map(|editor| {
             json!({
                 "text":editor.note["text"],"existing":editor.existing,
-                "kind":editor.note["kind"],"image":editor.note["image"],"session":editor.session
+                "kind":editor.note["kind"],"image":editor.note["image"],"session":editor.session,
+                "caretOnly":editor.caret_only,"caret":editor.caret,"pageZoom":editor.zoom
             })
         })
     }
@@ -295,7 +302,7 @@ impl AppState {
         if editor.tab != tab
             || editor.finish.is_some()
             || editor.note["kind"] == "image"
-                && !matches!(finish, Finish::Hide(_) | Finish::Fit | Finish::Tool(_, Control::Select | Control::Clear))
+                && !matches!(finish, Finish::Hide(_) | Finish::Fit | Finish::AskAi | Finish::Tool(_, Control::Select | Control::Clear))
         {
             return Err("Finish editing the current annotation first".into());
         }
@@ -923,17 +930,25 @@ impl AppState {
         let zoom = self.tabs.get(tab).map_or(1.0, |tab| tab.zoom);
         let note = edit["note"].clone();
         let image = note["kind"] == "image";
-        let width = ((edit["width"].as_f64().unwrap_or(230.0) * zoom) as i32)
-            .clamp(if image { 190 } else { 96 }, if image { 1000 } else { 3000 })
+        let caret_only = !image && edit["existing"] != true && note["text"] == "";
+        let min_width = if image { 190 } else { (24.0 * zoom).round().max(16.0) as i32 };
+        let max_width = if image { 1000 } else { (3000.0 * zoom).round().max(f64::from(min_width)) as i32 };
+        let min_height = if image { 154 } else { (54.0 * zoom).round().clamp(16.0, 650.0) as i32 };
+        let expanded_width = ((edit["width"].as_f64().unwrap_or(230.0) * zoom) as i32)
+            .clamp(min_width, max_width)
             .min(area.w);
-        let height = ((edit["height"].as_f64().unwrap_or(110.0) * zoom) as i32)
-            .clamp(if image { 154 } else { 54 }, 650)
+        let expanded_height = ((edit["height"].as_f64().unwrap_or(110.0) * zoom) as i32)
+            .clamp(min_height, 650)
             .min(area.h);
-        if width < 96 || height < 54 {
+        let width = if caret_only { ((6.0 * zoom).round().max(4.0) as i32).min(area.w) } else { expanded_width };
+        let height = if caret_only { ((22.0 * zoom).round().max(16.0) as i32).min(area.h) } else { expanded_height };
+        if width < if caret_only { 4 } else { min_width } || height < if caret_only { 16 } else { min_height } {
             return;
         }
         let x = (edit["left"].as_f64().unwrap_or(0.0) * zoom) as i32;
         let y = (edit["top"].as_f64().unwrap_or(0.0) * zoom) as i32;
+        let x = area.x + x.clamp(0, area.w - width);
+        let y = area.y + y.clamp(0, area.h - height);
         let Some(url) = self.tabs.get(tab).map(|page| page.url.clone()) else {
             return;
         };
@@ -943,7 +958,9 @@ impl AppState {
         }
         let scroll_x = edit["scrollX"].as_f64().unwrap_or(0.0).clamp(0.0, 700_000.0);
         let scroll_y = edit["scrollY"].as_f64().unwrap_or(0.0).clamp(0.0, 700_000.0);
-        let original_y = (edit["top"].as_f64().unwrap_or(0.0) + scroll_y).clamp(0.0, 700_000.0);
+        let note_top = edit["noteTop"].as_f64().unwrap_or(0.0);
+        let original_y = (note_top + scroll_y).clamp(0.0, 700_000.0);
+        let note_offset_y = ((note_top * zoom) as i32 - (y - area.y)).max(0);
         let original_dy = note["dy"].as_f64().unwrap_or(0.0);
         self.annotation_editor = Some(Editor {
             tab,
@@ -958,6 +975,11 @@ impl AppState {
             original_y,
             original_dy,
             moved_position: None,
+            caret_only,
+            caret: edit["caret"].as_u64().map(|value| value.min(16_000) as usize),
+            zoom,
+            expanded_width,
+            note_offset_y,
             #[cfg(windows)]
             move_anchor: None,
             finish: None,
@@ -965,8 +987,8 @@ impl AppState {
         self.ai.toolbar_open = false;
         self.place_overlay(
             Overlay::Anchored {
-                x: area.x + x.clamp(0, area.w - width),
-                y: area.y + y.clamp(0, area.h - height),
+                x,
+                y,
                 w: width,
                 h: height,
             },
@@ -982,7 +1004,7 @@ impl AppState {
         let editor = self
             .annotation_editor
             .as_ref()
-            .filter(|editor| editor.note["kind"] == "text")
+            .filter(|editor| editor.note["kind"].as_str().unwrap_or("text") == "text")
             .ok_or("The text editor is no longer open")?;
         if args["session"].as_str() != Some(editor.session.as_str()) {
             return Err("The note editor changed".into());
@@ -991,7 +1013,11 @@ impl AppState {
         let requested_width = args["width"].as_i64();
         let move_x = args["moveX"].as_i64();
         let move_y = args["moveY"].as_i64();
-        if requested_height.is_none() && requested_width.is_none() && move_x.is_none() && move_y.is_none() {
+        let expand = args["expand"] == true;
+        if expand && !editor.caret_only {
+            return Err("The text editor is already expanded".into());
+        }
+        if !expand && requested_height.is_none() && requested_width.is_none() && move_x.is_none() && move_y.is_none() {
             return Err("Missing editor size".into());
         }
         let Overlay::Anchored { x, y, w, h } = self.overlay_rect else {
@@ -999,15 +1025,27 @@ impl AppState {
         };
         let tab = editor.tab;
         let area = self.tab_geom(tab).0;
-        let height = requested_height.map_or(h, |requested| {
-            (requested.clamp(54, 650) as i32).min((area.y + area.h - y).max(0))
-        });
-        let width = requested_width.map_or(w, |requested| {
-            (requested.clamp(96, 3000) as i32).min((area.x + area.w - x).max(0))
-        });
-        let mut next_x = (i64::from(x) + move_x.unwrap_or(0).clamp(-3000, 3000))
+        let zoom = editor.zoom;
+        let expanded_width = editor.expanded_width;
+        let min_height = (54.0 * zoom).round().clamp(16.0, 650.0) as i32;
+        let min_width = (24.0 * zoom).round().max(16.0) as i32;
+        let max_width = (3000.0 * zoom).round().max(f64::from(min_width)) as i64;
+        let inset_x = (11.0 * zoom).round() as i32;
+        let inset_y = (19.0 * zoom).round() as i32;
+        let text_top = (7.0 * zoom).round() as i32;
+        let height = if expand { min_height.min(area.h) } else { requested_height.map_or(h, |requested| {
+            (requested.clamp(i64::from(min_height), 650) as i32).min((area.y + area.h - y).max(0))
+        }) };
+        let width = if expand {
+            let left = (x - inset_x).max(area.x);
+            let available = (area.x + area.w - left).max(min_width.min(area.w));
+            expanded_width.min(available)
+        } else { requested_width.map_or(w, |requested| {
+            (requested.clamp(i64::from(min_width), max_width) as i32).min((area.x + area.w - x).max(0))
+        }) };
+        let mut next_x = (i64::from(x) + if expand { -i64::from(inset_x) } else { move_x.unwrap_or(0).clamp(-3000, 3000) })
             .clamp(i64::from(area.x), i64::from((area.x + area.w - width).max(area.x))) as i32;
-        let mut next_y = (i64::from(y) + move_y.unwrap_or(0).clamp(-3000, 3000))
+        let mut next_y = (i64::from(y) + if expand { -i64::from(inset_y) } else { move_y.unwrap_or(0).clamp(-3000, 3000) })
             .clamp(i64::from(area.y), i64::from((area.y + area.h - height).max(area.y))) as i32;
         #[cfg(windows)]
         if let (Some(sequence), Some(start_x), Some(start_y), Some(window)) = (
@@ -1038,16 +1076,19 @@ impl AppState {
             }
         }
         if height > 0 && width > 0 && (height != h || width != w || next_x != x || next_y != y) {
-            let zoom = self.tabs.get(tab).map_or(1.0, |tab| tab.zoom);
-            if width != w {
+            if width != w && (!expand || width != expanded_width) {
                 if let Some(editor) = &mut self.annotation_editor {
                     editor.resized_width = Some((f64::from(width) / zoom).clamp(16.0, 3000.0));
                 }
             }
-            if next_x != x || next_y != y {
+            if expand || next_x != x || next_y != y {
                 if let Some(editor) = &mut self.annotation_editor {
+                    if expand {
+                        editor.caret_only = false;
+                        editor.note_offset_y = ((y - text_top).max(area.y) - next_y).max(0);
+                    }
                     let doc_x = (editor.scroll_x + f64::from(next_x - area.x) / zoom).clamp(0.0, 700_000.0);
-                    let doc_y = (editor.scroll_y + f64::from(next_y - area.y) / zoom).clamp(0.0, 700_000.0);
+                    let doc_y = (editor.scroll_y + f64::from(next_y - area.y + editor.note_offset_y) / zoom).clamp(0.0, 700_000.0);
                     let dy = (editor.original_dy + doc_y - editor.original_y).clamp(-700_000.0, 700_000.0);
                     editor.moved_position = Some((doc_x, doc_y, dy));
                 }
@@ -1063,6 +1104,23 @@ impl AppState {
                 ));
             }
         }
+        Ok(None)
+    }
+
+    pub(super) fn wv_annotation_selection(&mut self, args: &Value) -> Result<Option<Value>, String> {
+        let editor = self.annotation_editor.as_ref().ok_or("The note editor is no longer open")?;
+        if args["session"].as_str() != Some(editor.session.as_str()) {
+            return Err("The note editor changed".into());
+        }
+        let tab = editor.tab;
+        if self.active != Some(tab) || self.ai.identity.current(tab.0) != Some(editor.document) {
+            return Err("The annotated page changed".into());
+        }
+        let text = args["text"].as_str().filter(|text| text.len() <= 64_000)
+            .ok_or("Invalid selection")?;
+        self.ai_on_selection(tab, crate::ai::session::Selection {
+            text: text.to_owned(), rect: None, annotation: true,
+        });
         Ok(None)
     }
 
@@ -1159,6 +1217,11 @@ impl AppState {
                 Finish::Export(req) => self.export_pdf_tab(req, tab).map(|_| ()),
                 Finish::Remember(req) => self.remember_page_tab(req, tab).map(|_| ()),
                 Finish::Fit => self.wv_page_zoom_fit(tab),
+                Finish::AskAi => {
+                    let result = self.annotation_start(tab, document, Action::Refresh);
+                    self.ai_open_ask();
+                    result
+                }
                 Finish::Tool(req, command) => {
                     self.annotation_start(tab, document, Action::Control(req, command, true))
                 }
