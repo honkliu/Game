@@ -375,6 +375,12 @@ impl AppState {
                         _ => self.wv_annotation_commit(&p["args"]),
                     };
                 }
+                if name == "annotation_ruler" {
+                    if self.wv_api_caller().surface != Some(Surface::Shell) {
+                        return Err("This command is only available from the annotation ruler".into());
+                    }
+                    return self.wv_annotation_ruler(&p["args"]);
+                }
                 if name == "annotation_tool" {
                     if self.wv_api_caller().surface != Some(Surface::Shell) {
                         return Err("This command is only available from the annotation ribbon".into());

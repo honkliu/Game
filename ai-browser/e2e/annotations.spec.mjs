@@ -61,7 +61,7 @@ process.exitCode = await run([['annotation paper exports both the marked-up page
       await assert.rejects(app.invoke('shell_ui', {operation:'shortcut', name:'annotation_tool', args:{tool,value:50}}),
         /Unknown annotation tool/);
     }
-    assert.ok(await scrollWidth() > baseWidth + 100);
+    await page.waitForFunction(width => document.scrollingElement.scrollWidth > width + 100, baseWidth);
     const ribbonBox = await ribbon.boundingBox();
     for (const name of ['Draw', 'Eraser', 'Input', 'Image', 'Highlight', 'Underline']) {
       const control = ribbon.getByRole('button', {name, exact:true, includeHidden:true});
@@ -71,7 +71,7 @@ process.exitCode = await run([['annotation paper exports both the marked-up page
     const annotationAddress = await address.boundingBox();
     assert.ok(Math.abs((ribbonBox.y + ribbonBox.height / 2) - (annotationAddress.y + annotationAddress.height / 2)) < 2);
     assert.ok(annotationAddress.width < originalAddress.width);
-    assert.equal(await page.evaluate(() => innerHeight), baseViewport);
+    assert.equal(await page.evaluate(() => innerHeight), baseViewport - 28, 'the ruler has its own row above the page');
 
     const paperNode = async (page, predicate, inspect, timeout = 0) => {
       const cdp = await app.ctx.newCDPSession(page);
@@ -104,7 +104,10 @@ process.exitCode = await run([['annotation paper exports both the marked-up page
     };
     const center = bounds => [(bounds[0] + bounds[4]) / 2, (bounds[1] + bounds[5]) / 2];
     const marginBox = () => paperNode(page, el => attr(el, 'class') === 'margin', box);
-    const dividerBox = () => paperNode(page, el => attr(el, 'aria-label') === 'Resize note area', box);
+    const dividerBox = async () => {
+      const b = await app.shell.getByRole('button', {name:'Resize note area'}).boundingBox();
+      return [b.x, b.y, b.x + b.width, b.y, b.x + b.width, b.y + b.height, b.x, b.y + b.height];
+    };
     const card = (name, inspect = box, content) => paperNode(page, el => attr(el, 'aria-label') === name &&
       (!content || el.children?.some(child => child.children?.[0]?.nodeValue === content)), inspect);
     const adjust = async (name, label, dx, dy) => {
@@ -142,27 +145,29 @@ process.exitCode = await run([['annotation paper exports both the marked-up page
     await ribbon.getByRole('button', {name:'Select', exact:true, pressed:true}).waitFor();
     const [edgeX, edgeY] = center(await dividerBox());
     await button('Input');
-    await page.mouse.click(edgeX - 130, edgeY);
+    await page.mouse.click(edgeX - 130, 30);
     await editor.fill('Temporary divider overlap');
     await button('Select');
     await editor.waitFor({state:'detached'});
     await page.mouse.click(...center(await card('Text annotation', box, 'Temporary divider overlap')));
     const boundaryBeforeOverlap = await marginBox();
     const [availableEdgeX, availableEdgeY] = center(await dividerBox());
-    await page.mouse.move(availableEdgeX, availableEdgeY);
-    await page.mouse.down();
-    await page.mouse.move(availableEdgeX - 120, availableEdgeY, {steps:8});
+    await app.shell.mouse.move(availableEdgeX - 2, availableEdgeY);
+    await app.shell.mouse.down();
+    await app.shell.mouse.move(availableEdgeX - 122, availableEdgeY, {steps:8});
     assert.ok(Math.abs(center(await dividerBox())[1] - availableEdgeY) < 2,
       'the divider must not jump vertically while dragging');
-    await page.mouse.up();
+    await app.shell.mouse.up();
+    await page.waitForTimeout(200);
     const boundaryAfterOverlap = await marginBox();
     assert.ok(boundaryBeforeOverlap[0] - boundaryAfterOverlap[0] > 100,
       'the paper divider remains draggable when a selected note overlaps it');
     const [movedEdgeX, movedEdgeY] = center(await dividerBox());
-    await page.mouse.move(movedEdgeX, movedEdgeY);
-    await page.mouse.down();
-    await page.mouse.move(movedEdgeX + 120, movedEdgeY, {steps:8});
-    await page.mouse.up();
+    await app.shell.mouse.move(movedEdgeX, movedEdgeY);
+    await app.shell.mouse.down();
+    await app.shell.mouse.move(movedEdgeX + 120, movedEdgeY, {steps:8});
+    await app.shell.mouse.up();
+    await page.waitForTimeout(200);
     assert.ok(Math.abs((await marginBox())[0] - boundaryBeforeOverlap[0]) < 3,
       'the divider moves back when dragged right');
     const overlap = await card('Text annotation', box, 'Temporary divider overlap');
@@ -491,10 +496,11 @@ process.exitCode = await run([['annotation paper exports both the marked-up page
     await page.evaluate(() => scrollTo(0, 0));
     const originalBoundary = await marginBox();
     const [handleX,handleY] = center(await dividerBox());
-    await page.mouse.move(handleX, handleY);
-    await page.mouse.down();
-    await page.mouse.move(handleX - 240, handleY, {steps:10});
-    await page.mouse.up();
+    await app.shell.mouse.move(handleX - 2, handleY);
+    await app.shell.mouse.down();
+    await app.shell.mouse.move(handleX - 242, handleY, {steps:10});
+    await app.shell.mouse.up();
+    await page.waitForTimeout(200);
     const covered = await marginBox();
     assert.ok(originalBoundary[0] - covered[0] > 220);
     assert.ok(Math.abs(originalBoundary[2] - covered[2]) < 2);

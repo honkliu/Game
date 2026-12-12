@@ -377,6 +377,66 @@ import { bridge } from './sidebar/mcp.js';
   const exportPdf = $('#btn-export-pdf');
   const annotations = $('#btn-annotations');
   const annotationRibbon = $('#annotation-ribbon');
+  const annotationRuler = $('#annotation-ruler');
+  const rulerSplit = annotationRuler.querySelector('.ruler-split');
+  const rulerEdge = annotationRuler.querySelector('.ruler-edge');
+  let rulerGeometry, rulerDrag;
+  function drawAnnotationRuler() {
+    if (!rulerGeometry) return;
+    const {split, edge, scroll, zoom} = rulerGeometry;
+    const x = value => (value - scroll) * zoom;
+    annotationRuler.style.setProperty('--split', `${x(split)}px`);
+    annotationRuler.style.setProperty('--edge', `${x(edge)}px`);
+    annotationRuler.style.setProperty('--tick', `${25 * zoom}px`);
+    annotationRuler.style.setProperty('--ticks', `${(-scroll * zoom) % (25 * zoom)}px`);
+    rulerSplit.style.left = `${x(split)}px`;
+    rulerEdge.style.left = `${x(edge)}px`;
+  }
+  function sendRuler(kind, position, commit, scroll = 0) {
+    if (!annotationTab) return;
+    invoke('shell_ui', {operation:'shortcut', name:'annotation_ruler', args:{tab_id:annotationTab, kind, position, commit, scroll}}).catch(() => {});
+  }
+  for (const [button, kind] of [[rulerSplit, 'split'], [rulerEdge, 'edge']]) {
+    button.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !rulerGeometry) return;
+      e.preventDefault();
+      button.setPointerCapture(e.pointerId);
+      rulerDrag = {pointer:e.pointerId, kind, start:rulerGeometry[kind], x:e.clientX, currentX:e.clientX, zoom:rulerGeometry.zoom, extra:0};
+    });
+    const move = (e, commit) => {
+      if (!rulerDrag || rulerDrag.pointer !== e.pointerId) return;
+      rulerDrag.currentX = e.clientX;
+      const position = Math.max(0, Math.min(700000, rulerDrag.start + (e.clientX - rulerDrag.x) / rulerDrag.zoom + rulerDrag.extra));
+      sendRuler(kind, position, commit);
+      if (commit) rulerDrag = null;
+    };
+    button.addEventListener('pointermove', e => move(e, false));
+    button.addEventListener('pointerup', e => move(e, true));
+    button.addEventListener('pointercancel', e => {
+      if (rulerDrag?.pointer === e.pointerId) { sendRuler(kind, rulerDrag.start, true); rulerDrag = null; }
+    });
+    button.addEventListener('lostpointercapture', e => {
+      if (rulerDrag?.pointer === e.pointerId) { sendRuler(kind, rulerDrag.start, true); rulerDrag = null; }
+    });
+    button.addEventListener('keydown', e => {
+      if (!rulerGeometry || !['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
+      if (kind === 'edge' && e.key === 'Home') return;
+      e.preventDefault();
+      const position = kind === 'edge' && e.key === 'End' ? null :
+        e.key === 'Home' ? 0 : e.key === 'End' ? 700000 :
+        Math.max(0, rulerGeometry[kind] + (e.key === 'ArrowLeft' ? -24 : 24));
+      sendRuler(kind, position, true);
+    });
+  }
+  setInterval(() => {
+    if (!rulerDrag || rulerDrag.currentX <= rulerDrag.x) return;
+    const box = annotationRuler.getBoundingClientRect();
+    if (rulerDrag.currentX < box.right - 12) return;
+    const step = 8 / rulerDrag.zoom;
+    rulerDrag.extra += step;
+    const position = Math.min(700000, rulerDrag.start + (rulerDrag.currentX - rulerDrag.x) / rulerDrag.zoom + rulerDrag.extra);
+    sendRuler(rulerDrag.kind, position, false, step);
+  }, 40);
   const annotationFile = $('#annotation-file');
   const annotationClear = $('#annotation-clear');
   const annotationClearConfirm = $('#annotation-clear-confirm');
@@ -410,6 +470,8 @@ import { bridge } from './sidebar/mcp.js';
     annotations.disabled = togglingAnnotations || exportingPdf || !/^https?:\/\//i.test(page?.url || '');
     annotations.setAttribute('aria-pressed', String(!!page?.annotation_visible));
     annotationRibbon.hidden = !page?.annotation_visible;
+    annotationRuler.hidden = !page?.annotation_visible;
+    if (annotationTab !== page?.id || !page?.annotation_visible) { rulerGeometry = null; rulerDrag = null; }
     if (!page?.annotation_visible || annotationClearTarget &&
         (annotationClearTarget.id !== page.id || annotationClearTarget.url !== page.url)) {
       annotationClearConfirm.hidden = true;
@@ -989,6 +1051,7 @@ import { bridge } from './sidebar/mcp.js';
   paperOpacity.addEventListener('change', () => void paperTool('opacity', { value:Number(paperOpacity.value) }));
   on('annotation.mode', p => {
     if (p.tab_id !== annotationTab) return;
+    if (p.ruler) { rulerGeometry = p.ruler; drawAnnotationRuler(); }
     for (const button of annotationRibbon.querySelectorAll('button[aria-pressed]')) {
       const tool = button.dataset.paper;
       button.setAttribute('aria-pressed', String(tool === p.mode));
@@ -1255,6 +1318,10 @@ import { bridge } from './sidebar/mcp.js';
   on('shell.layout', (p) => {
     if (!p) return;
     document.documentElement.style.setProperty('--rail-w', `${p.rail_w}px`);
+    if (p.ruler) {
+      const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ui-scale')) || 1;
+      Object.assign(annotationRuler.style, {zoom:String(1 / scale), left:`${p.ruler.x}px`, top:`${p.ruler.y}px`, width:`${p.ruler.w}px`, height:`${p.ruler.h}px`});
+    }
     if (p.canvas !== undefined) { state.canvas = p.canvas; renderCanvas(); }
   });
   on('diagnostics.report', (r) => {

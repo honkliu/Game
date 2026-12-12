@@ -428,7 +428,13 @@ impl AppState {
 
     fn layout(&self) -> layout::Layout {
         let (size, scale) = self.viewport();
-        layout::compute(size, scale, self.settings.tabs(), self.panel, self.overlay_rect)
+        let mut layout = layout::compute(size, scale, self.settings.tabs(), self.panel, self.overlay_rect);
+        if self.active.is_some_and(|tab| self.annotations_visible(tab)) {
+            let height = layout::ANNOTATION_RULER_H.min(layout.page_h);
+            layout.page_y += height;
+            layout.page_h -= height;
+        }
+        layout
     }
 
     // ---- emitting -------------------------------------------------------
@@ -774,6 +780,7 @@ impl AppState {
             live.last_used = Instant::now();
         }
         self.active = Some(id);
+        self.apply_layout();
         let ids: Vec<TabId> = self.tabs.tabs().iter().map(|t| t.id).collect();
         for other in ids {
             let visible = other == id;
@@ -1063,6 +1070,7 @@ impl AppState {
 
     fn apply_layout(&mut self) {
         let l = self.layout();
+        let ruler = self.active.filter(|&tab| self.annotations_visible(tab)).map(|tab| self.tab_geom(tab).0);
         if let Some(wv) = self.shell.as_ref() {
             if let Err(e) = wv.set_bounds(layout::rect(0, 0, l.shell_w, l.shell_h)) {
                 self.note(format!("shell bounds: {e}"));
@@ -1103,6 +1111,7 @@ impl AppState {
                 "page_y": l.page_y,
                 "page_w": l.page_w,
                 "page_h": l.page_h,
+                "ruler": ruler.map(|r| json!({"x":r.x,"y":l.header_h,"w":r.w,"h":l.page_y - l.header_h})),
                 "canvas": self.wv_canvas_state_get(),
             }),
         );

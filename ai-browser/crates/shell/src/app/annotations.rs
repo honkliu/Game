@@ -220,6 +220,7 @@ impl AppState {
         if let Some(live) = self.live.get_mut(&tab) {
             live.annotations = View::default();
         }
+        if self.active == Some(tab) { self.apply_layout(); }
     }
 
     pub(super) fn annotation_activated(&mut self, tab: TabId) {
@@ -322,6 +323,7 @@ impl AppState {
         if self.active != Some(tab) || !self.annotations_visible(tab) || self.pdf_export.is_some() {
             return Err("Open annotation paper before using its tools".into());
         }
+
         let command = match args["tool"].as_str() {
             Some("select") => Control::Select,
             Some("text") => Control::Text,
@@ -372,6 +374,25 @@ impl AppState {
         }
         self.annotation_start(tab, document, Action::Control(req, command, false))?;
         self.wv_api_defer(req);
+        Ok(None)
+    }
+
+    pub(super) fn wv_annotation_ruler(&self, args: &Value) -> Result<Option<Value>, String> {
+        let tab = self.wv_page_target(&json!({}))?;
+        if self.active != Some(tab) || !self.annotations_visible(tab) || self.pdf_export.is_some()
+            || args["tab_id"].as_u64() != Some(tab.0)
+        {
+            return Err("Annotation ruler is not available".into());
+        }
+        let kind = args["kind"].as_str().filter(|s| matches!(*s, "split" | "edge"))
+            .ok_or("Invalid ruler marker")?;
+        let position = &args["position"];
+        if !(kind == "edge" && position.is_null()) && !position.as_f64().is_some_and(|x| x.is_finite() && (0.0..=700000.0).contains(&x)) {
+            return Err("Invalid ruler position".into());
+        }
+        let commit = args["commit"].as_bool().unwrap_or(false);
+        let scroll = args["scroll"].as_f64().filter(|x| x.is_finite() && x.abs() <= 32.0).unwrap_or(0.0);
+        self.annotation_notify(tab, &format!("globalThis.__riverPaperRuler?.({},{position},{commit},{scroll}); ''", json!(kind)));
         Ok(None)
     }
 
@@ -703,7 +724,12 @@ impl AppState {
                 .zip(opacity)
                 .ok_or("Invalid annotation paper settings")?;
             let auto = paper.get(2).and_then(Value::as_bool).unwrap_or(false);
-            if let Err(error) = self.store.save_page_paper(&url, cover, opacity, auto) {
+            let right_edge = match paper.get(3) {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(value.as_f64().filter(|n| (1.0..=700_000.0).contains(n))
+                    .ok_or("Invalid annotation paper right edge")?),
+            };
+            if let Err(error) = self.store.save_page_paper(&url, cover, opacity, auto, right_edge) {
                 self.annotation_save_failed(tab);
                 return Err(error.to_string());
             }
@@ -749,6 +775,7 @@ impl AppState {
                 if let Some(live) = self.live.get_mut(&tab) {
                     live.annotations.visible = result["visible"] == true;
                 }
+                if self.active == Some(tab) { self.apply_layout(); }
                 if self.active == Some(tab) && result["visible"] == true {
                     self.ai_hide_toolbar();
                 }
@@ -834,7 +861,7 @@ impl AppState {
                 json!({
                     "tab_id":tab.0,"mode":result["mode"],"status":result["status"],
                     "color":result["color"],"weight":result["weight"],
-                    "opacity":result["opacity"]
+                    "opacity":result["opacity"], "ruler":result["ruler"]
                 }),
             );
         }

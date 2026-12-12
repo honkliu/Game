@@ -46,7 +46,8 @@ impl Store {
             url TEXT NOT NULL, id TEXT NOT NULL, note TEXT NOT NULL, PRIMARY KEY (url, id)
         );
         CREATE TABLE IF NOT EXISTS page_paper (
-            url TEXT PRIMARY KEY, cover REAL NOT NULL, opacity INTEGER NOT NULL, auto_layout INTEGER NOT NULL DEFAULT 0
+            url TEXT PRIMARY KEY, cover REAL NOT NULL, opacity INTEGER NOT NULL,
+            auto_layout INTEGER NOT NULL DEFAULT 0, right_edge REAL
         )")?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let has_auto: bool = tx.query_row(
@@ -55,6 +56,13 @@ impl Store {
         )?;
         if !has_auto {
             tx.execute("ALTER TABLE page_paper ADD COLUMN auto_layout INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        let has_right_edge: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('page_paper') WHERE name='right_edge')",
+            [], |row| row.get(0),
+        )?;
+        if !has_right_edge {
+            tx.execute("ALTER TABLE page_paper ADD COLUMN right_edge REAL", [])?;
         }
         tx.commit()?;
         Ok(Self {
@@ -123,17 +131,18 @@ impl Store {
         rows.collect()
     }
 
-    pub fn page_paper(&self, url: &str) -> rusqlite::Result<Option<(f64, u64, bool)>> {
-        self.conn.query_row("SELECT cover, opacity, auto_layout FROM page_paper WHERE url = ?1", [url], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    pub fn page_paper(&self, url: &str) -> rusqlite::Result<Option<(f64, u64, bool, Option<f64>)>> {
+        self.conn.query_row("SELECT cover, opacity, auto_layout, right_edge FROM page_paper WHERE url = ?1", [url], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
         }).optional()
     }
 
-    pub fn save_page_paper(&self, url: &str, cover: f64, opacity: u64, auto: bool) -> rusqlite::Result<()> {
+    pub fn save_page_paper(&self, url: &str, cover: f64, opacity: u64, auto: bool, right_edge: Option<f64>) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO page_paper (url, cover, opacity, auto_layout) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(url) DO UPDATE SET cover=excluded.cover, opacity=excluded.opacity, auto_layout=excluded.auto_layout",
-            params![url, cover, opacity, auto],
+            "INSERT INTO page_paper (url, cover, opacity, auto_layout, right_edge) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(url) DO UPDATE SET cover=excluded.cover, opacity=excluded.opacity,
+             auto_layout=excluded.auto_layout, right_edge=excluded.right_edge",
+            params![url, cover, opacity, auto, right_edge],
         )?;
         Ok(())
     }
@@ -229,11 +238,11 @@ mod tests {
         ); INSERT INTO page_paper VALUES ('https://example.test/', 0.25, 75);").unwrap();
         drop(conn);
         let store = Store::open(&path, 100).unwrap();
-        assert_eq!(store.page_paper("https://example.test/").unwrap(), Some((0.25, 75, false)));
-        store.save_page_paper("https://example.test/", 0.1, 50, true).unwrap();
+        assert_eq!(store.page_paper("https://example.test/").unwrap(), Some((0.25, 75, false, None)));
+        store.save_page_paper("https://example.test/", 0.1, 50, true, Some(850.0)).unwrap();
         drop(store);
         let store = Store::open(&path, 100).unwrap();
-        assert_eq!(store.page_paper("https://example.test/").unwrap(), Some((0.1, 50, true)));
+        assert_eq!(store.page_paper("https://example.test/").unwrap(), Some((0.1, 50, true, Some(850.0))));
     }
 
     #[test]

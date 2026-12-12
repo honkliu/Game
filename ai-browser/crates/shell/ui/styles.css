@@ -154,6 +154,18 @@ kbd {
   overflow-x: auto; scrollbar-width: thin;
   font: var(--text-xs);
 }
+.annotation-ruler { position:fixed; z-index:20; height:28px; overflow:hidden; background:#eceef1;
+  border-bottom:1px solid #cbd0d8; user-select:none; }
+.annotation-ruler[hidden] { display:none; }
+.annotation-ruler-track { position:absolute; inset:0; background:
+  repeating-linear-gradient(to right,#87909d 0 1px,transparent 1px var(--tick, 25px)) var(--ticks, 0px) bottom / auto 7px repeat-x,
+  linear-gradient(to right,#f7f8fa 0 var(--split),#f5ead1 var(--split) var(--edge),#dfe2e7 var(--edge)); }
+.annotation-ruler button { position:absolute; top:1px; width:20px; height:20px; padding:0;
+  transform:translateX(-50%); cursor:ew-resize; touch-action:none; border:1px solid #66758a;
+  background:#fff; border-radius:2px; }
+.annotation-ruler button::after { content:''; position:absolute; left:8px; top:3px; height:12px; border-left:2px solid #66758a; }
+.annotation-ruler .ruler-edge { background:#435774; }
+.annotation-ruler .ruler-edge::after { border-color:white; }
 .header:has(.annotation-ribbon:not([hidden])) .omnibox { min-width: 72px; }
 .annotation-ribbon[hidden], .annotation-ribbon [hidden] { display: none; }
 .annotation-ribbon [role=group] { display: flex; gap: 3px; align-items: center; }

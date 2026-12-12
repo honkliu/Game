@@ -2,8 +2,8 @@
   if (globalThis.__riverPaper) return;
   const MAX_Y = 700000;
   const MAX_NOTES = 200;
-  let host, sheet, marks, margin, surface, resize, divider;
-  let pageZoom = 1, cover = 0, opacity = 100, dirtyPaper, dividerDrag;
+  let host, sheet, marks, margin, surface, resize;
+  let pageZoom = 1, cover = 0, opacity = 100, rightEdge = null, dirtyPaper, rulerState;
   let visible = false, printing = false, frozenWidth, paperOverflow, drag, pendingEditor, selected, activeUrl;
   let notes = new Map(), dirty = new Map(), cards = new Map(), ranges = new Map(), media = new Map();
   const displayed = new Map(), imageDecodes = new WeakMap();
@@ -24,19 +24,24 @@
   const bodyWidth = () => frozenWidth?.grid || fitLayout?.grid || Math.round(viewportWidth() * pageZoom);
   const sourceWidth = () => frozenWidth?.source || fitLayout?.source || Math.max(viewportWidth(), document.body.scrollWidth);
   const sourceOverflows = width => sourceWidth() > width + Math.max(2, innerWidth - html().clientWidth + 2);
-  const paperWidth = () => {
-    if (frozenWidth?.paper || fitLayout?.paper) return frozenWidth?.paper || fitLayout.paper;
-    const source = sourceWidth();
-    if (!adaptive) return source + bodyWidth() * 0.3;
-    let full = Math.max(source, source * (1 - cover) + 350);
+  const splitX = () => sourceWidth() * (1 - cover);
+  const noteWidth = () => Math.min(290, Math.max(150, bodyWidth() * 0.26));
+  const minPaperWidth = () => {
+    let width = splitX() + 48;
     for (const note of notes.values()) {
       if (note.kind !== 'image' && note.kind !== 'ink' && !note.text) continue;
       const x = note.x * (note.absoluteX ? 1 : bodyWidth());
-      const w = note.w || Math.min(290, Math.max(150, bodyWidth() * 0.26));
-      full = Math.max(full, x + w);
+      width = Math.max(width, x + (note.w || noteWidth()));
     }
-    return full;
+    return width;
   };
+  const autoPaperWidth = () => {
+    const source = sourceWidth();
+    if (!adaptive) return source + bodyWidth() * 0.3;
+    return Math.max(source, splitX() + 350, minPaperWidth());
+  };
+  const paperWidth = () => frozenWidth?.paper ??
+    (rightEdge === null ? fitLayout?.paper ?? autoPaperWidth() : Math.max(rightEdge, minPaperWidth()));
   const key = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
   const paperStyle = `
     :host { all: initial; position:absolute!important; top:0!important; left:0!important;
@@ -44,9 +49,6 @@
     * { box-sizing:border-box; }
     .sheet { position:absolute; top:0; left:0; }
     .margin { position:absolute; top:0; bottom:0; background:#fffdf4; border-left:1px solid #d5cda9; pointer-events:auto; }
-    .divider { position:absolute; z-index:2; width:24px; height:37px; transform:translateX(-50%);
-      border:1px solid #b5a16f; border-radius:6px; background:#fffdf4; color:#574724;
-      font:600 16px system-ui,sans-serif; padding:0; cursor:ew-resize; pointer-events:auto; touch-action:none; }
     .surface { position:absolute; inset:0; pointer-events:none; }
     .surface.active { pointer-events:auto; cursor:crosshair; touch-action:none; }
     .surface.active ~ .note, .surface.active ~ .note * { pointer-events:none; }
@@ -106,11 +108,11 @@
     :host(.selecting:not(.print)) .note.is-selected > .delete-action:not([hidden]) { display:block; }
     .delete-action:hover, .delete-action:focus-visible { background:#ececec; }
     button[aria-pressed=true] { background:#ffdf83; }
-    :host(.print) :is(.grip,.corner,.object-corner,.draft,.divider) { display:none!important; }
+    :host(.print) :is(.grip,.corner,.object-corner,.draft) { display:none!important; }
     :host(.print) .note { outline:none!important; }
     :host(.print) .note.text { border-color:transparent!important; }
     :host(.print) .note.ink { border-color:transparent!important; }
-    @media print { :is(.grip,.corner,.object-corner,.draft,.divider) { display:none!important; } }
+    @media print { :is(.grip,.corner,.object-corner,.draft) { display:none!important; } }
     .sheet, .margin, .note, .mark { print-color-adjust:exact; -webkit-print-color-adjust:exact; }
   `;
 
@@ -430,25 +432,10 @@
       shadow.append(node('style', '', paperStyle));
       sheet = node('div', 'sheet');
       margin = node('div', 'margin');
-      divider = node('button', 'divider', '\u2194');
-      divider.type = 'button';
-      divider.setAttribute('aria-label', 'Resize note area');
-      divider.title = 'Drag left to cover more of the page; drag right to reveal it';
-      divider.addEventListener('pointerdown', startDivider);
-      divider.addEventListener('pointermove', moveDivider);
-      divider.addEventListener('pointerup', e => stopDivider(e, true));
-      divider.addEventListener('pointercancel', e => stopDivider(e, false));
-      divider.addEventListener('lostpointercapture', e => stopDivider(e, false));
-      divider.addEventListener('keydown', e => {
-        if (!e.isTrusted || printing || !['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return;
-        e.preventDefault();
-        setPaper(e.key === 'Home' ? 1 : e.key === 'End' ? 0 : cover + (e.key === 'ArrowLeft' ? 0.02 : -0.02), opacity, true, true);
-      });
       marks = node('div', 'marks');
       surface = node('div', 'surface');
       sheet.append(margin, marks, surface);
       shadow.append(sheet);
-      sheet.append(divider);
       sheet.addEventListener('pointerdown', e => {
         if (e.isTrusted && e.button === 0 && !e.target.closest('.note')) selectCard();
       });
@@ -512,32 +499,23 @@
   }
 
   function setPaper(nextCover, nextOpacity, commit = true, manual = false) {
-    cover = clamp(nextCover, 0, 1);
+    const minCover = manual && rightEdge !== null ? Math.max(0, 1 - (paperWidth() - 48) / sourceWidth()) : 0;
+    cover = clamp(nextCover, minCover, 1);
     opacity = nextOpacity;
     if (manual) adaptiveAuto = false;
-    if (commit) { dirtyPaper = {revision:++sequence, value:[cover, opacity, adaptiveAuto]}; uiChanged = true; }
+    if (commit) recordPaper();
     layout();
   }
 
-  function startDivider(e) {
-    if (!e.isTrusted || e.button !== 0 || printing) return;
-    e.preventDefault();
-    divider.setPointerCapture(e.pointerId);
-    dividerDrag = { pointer:e.pointerId, start:cover, x:e.clientX, scroll:scrollX, width:sourceWidth() };
+  function recordPaper() {
+    dirtyPaper = {revision:++sequence, value:[cover, opacity, adaptiveAuto, rightEdge]};
+    uiChanged = true;
   }
 
-  function moveDivider(e) {
-    if (!e.isTrusted || dividerDrag?.pointer !== e.pointerId) return;
-    const { start, x, scroll, width } = dividerDrag;
-    setPaper(start - (e.clientX + scrollX - x - scroll) / width, opacity, false);
-  }
-
-  function stopDivider(e, commit) {
-    if (!e.isTrusted || dividerDrag?.pointer !== e.pointerId) return;
-    if (commit) moveDivider(e);
-    const { start } = dividerDrag;
-    dividerDrag = null;
-    setPaper(commit ? cover : start, opacity, commit && cover !== start, commit && cover !== start);
+  function setRightEdge(edge, commit = true) {
+    rightEdge = edge === null ? null : clamp(edge, Math.min(minPaperWidth(), MAX_Y), MAX_Y);
+    if (commit) recordPaper();
+    layout();
   }
 
   function baseHeight() {
@@ -614,12 +592,12 @@
     const width = bodyWidth();
     const source = sourceWidth();
     const full = paperWidth();
-    const left = source * (1 - cover);
+    const left = splitX();
     let height = baseHeight();
     margin.style.left = left + 'px';
     margin.style.width = (full - left) + 'px';
     margin.style.backgroundColor = 'rgb(255 253 244 / ' + opacity + '%)';
-    divider.style.left = clamp(left, scrollX + 12, Math.min(full - 12, scrollX + innerWidth - 14)) + 'px';
+    positionRuler(left, full);
     sheet.style.width = Math.ceil(full) + 'px';
     marks.replaceChildren();
     for (const note of notes.values()) {
@@ -632,7 +610,7 @@
       if (card && drag?.card === card) {
         height = Math.max(height, drag.position.y + card.offsetHeight + 8);
       } else if (card) {
-        const w = Math.min(full, note.w || Math.min(290, Math.max(150, width * 0.26)));
+        const w = Math.min(full, note.w || noteWidth());
         card.style.width = w + 'px';
         card.style.height = note.kind === 'ink' ? note.h + 'px' : 'auto';
         if (note.kind === 'image') {
@@ -654,8 +632,7 @@
     }
     sheet.style.height = Math.ceil(height) + 'px';
     positionDelete();
-    positionDivider();
-    return { width: Math.ceil(full), height: Math.ceil(height) };
+    return { width: Math.ceil(Math.max(source, full)), height: Math.ceil(height) };
   }
 
   function selectCard(id) {
@@ -663,23 +640,15 @@
     selectedCardId = id;
     cards.get(id)?.classList.add('is-selected');
     positionDelete();
-    positionDivider();
   }
 
-  function positionDivider() {
-    if (!divider?.isConnected || dividerDrag) return;
-    divider.style.top = (scrollY + 12) + 'px';
-    const card = tool === 'select' && cards.get(selectedCardId);
-    if (!card?.isConnected || printing) return;
-    const edge = divider.getBoundingClientRect();
-    const box = card.getBoundingClientRect();
-    if (edge.right <= box.left - 12 || edge.left >= box.right + 12 ||
-        edge.bottom <= box.top - 24 || edge.top >= box.bottom + 12) return;
-    const below = box.bottom + 14;
-    const above = box.top - 26 - edge.height;
-    const y = below + edge.height <= innerHeight ? below : above >= 0 ? above :
-      clamp((box.top + box.bottom - edge.height) / 2, 0, Math.max(0, innerHeight - edge.height));
-    divider.style.top = (scrollY + y) + 'px';
+  function positionRuler(left, full) {
+    if (printing) return;
+    const next = {split:left, edge:full, scroll:scrollX, zoom:pageZoom};
+    if (JSON.stringify(next) !== JSON.stringify(rulerState)) {
+      rulerState = next;
+      uiChanged = true;
+    }
   }
 
   function positionDelete() {
@@ -699,7 +668,7 @@
   function edit(note, existing, card = cards.get(note.id), caret, clickX) {
     if (printing) return;
     const r = card?.getBoundingClientRect();
-    const width = Math.min(innerWidth, paperWidth(), note.w || Math.min(290, Math.max(150, bodyWidth() * 0.26)));
+    const width = Math.min(innerWidth, paperWidth(), note.w || noteWidth());
     const noteTop = r?.top ?? note.y - scrollY;
     const header = existing && (note.kind || 'text') === 'text' ? 12 : 0;
     pendingEditor = {
@@ -736,9 +705,11 @@
 
   function place(e) {
     const x = e.clientX + scrollX;
-    const width = Math.min(290, Math.max(150, bodyWidth() * 0.26));
+    if (rightEdge !== null && x >= paperWidth()) return;
+    const width = noteWidth();
     const w = clamp(Math.min(innerWidth - e.clientX, paperWidth() - x), 96, width);
-    const left = Math.min(x, Math.max(scrollX, scrollX + innerWidth - w));
+    const left = Math.min(x, Math.max(scrollX, scrollX + innerWidth - w),
+      rightEdge === null ? Infinity : Math.max(0, paperWidth() - w));
     const note = fresh(left, e.clientY + scrollY, { w });
     edit(note, false, undefined, undefined, e.clientX);
   }
@@ -834,7 +805,8 @@
   function insertImage({image, aspect}, x, y) {
     const w = Math.min(290, Math.max(110, bodyWidth() * 0.26), Math.max(40, innerWidth - 16),
       Math.max(40, (innerHeight - 64) * aspect + 22));
-    const note = fresh(Math.min(x, Math.max(scrollX, scrollX + innerWidth - w - 8)), y,
+    const canvasLimit = rightEdge === null ? Infinity : Math.max(0, paperWidth() - w);
+    const note = fresh(Math.min(x, Math.max(scrollX, scrollX + innerWidth - w - 8), canvasLimit), y,
       { kind:'image', image, aspect, w });
     if (put(note)) {
       setTool('select');
@@ -997,7 +969,6 @@
       card.style.left = x + 'px';
       card.style.top = y + 'px';
       positionDelete();
-      positionDivider();
       drag.position = {x, y, width, height};
     };
     const finish = event => {
@@ -1166,11 +1137,6 @@
     }
     erased = null;
     drag?.cancel();
-    if (dividerDrag) {
-      const {start} = dividerDrag;
-      dividerDrag = null;
-      setPaper(start, opacity, false);
-    }
     if (imageImports) {
       imageImportRun++;
       imageImports = 0;
@@ -1217,6 +1183,7 @@
     if (!e.isTrusted || !visible || printing || e.button !== 0) return;
     pageClicked = true;
     if ((tool !== 'text' && tool !== 'select') || e.target === host || !isTap(e)) return;
+    if (rightEdge !== null && e.clientX + scrollX >= paperWidth()) return;
     e.preventDefault();
     e.stopImmediatePropagation();
     if (tool === 'text') place(e);
@@ -1249,6 +1216,15 @@
     if (dirty.size || dirtyPaper) { saveError = 'Changes not saved. Keep this page open while River retries.'; uiChanged = true; }
   } });
   Object.defineProperty(globalThis, '__riverPaperUnfit', { value() { clearFit(); } });
+  Object.defineProperty(globalThis, '__riverPaperRuler', { value(kind, position, commit, scroll) {
+    if (!visible || printing || !host?.isConnected) return;
+    if (kind === 'split' && Number.isFinite(position)) {
+      setPaper(1 - position / sourceWidth(), opacity, commit, true);
+    } else if (kind === 'edge' && (position === null || Number.isFinite(position))) {
+      setRightEdge(position, commit);
+    }
+    if (scroll) scrollBy({left:scroll, behavior:'instant'});
+  } });
 
   Object.defineProperty(globalThis, '__riverPaper', { value(operation, url, saved, ack = 0, active = true, control, editorFree = true, paper, zoom = 1) {
     if (location.href !== url || !html() || !document.body || document.contentType === 'application/pdf') {
@@ -1263,6 +1239,7 @@
       dirtyPaper = undefined;
       cover = 0;
       opacity = 100;
+      rightEdge = null;
       selected = null;
     }
     activeUrl = url;
@@ -1276,7 +1253,7 @@
     if (hide) cancelInteractions();
     const hiding = hide && (dirty.size > 0 || !!dirtyPaper);
     const changes = [...dirty.values()].map(entry => entry.change);
-    if (operation === 'measure' && (stroke || erased || drag || dividerDrag || imageImports || pendingEditor)) {
+    if (operation === 'measure' && (stroke || erased || drag || imageImports || pendingEditor)) {
       return { error:'Finish the current annotation before exporting' };
     }
     if (['show','measure','refresh','refresh-control'].includes(operation)) {
@@ -1294,7 +1271,7 @@
     if (operation === 'show' || operation === 'measure') {
       if (operation === 'show' || !visible && notes.size) adaptiveLayout();
       if (!dirtyPaper) {
-        [cover, opacity] = paper || [0, 100];
+        [cover, opacity, , rightEdge = null] = paper || [0, 100];
         adaptiveAuto = !paper || paper[2] === true;
         if (adaptiveAuto) cover = adaptive ? clamp(1 - adaptive.left / sourceWidth(), 0, 1) : 0;
         uiChanged = true;
@@ -1306,7 +1283,7 @@
       setTool('select');
       rememberSelection();
     } else if (operation === 'fit') {
-      if (!visible || printing || stroke || erased || drag || dividerDrag || imageImports || pendingEditor) {
+      if (!visible || printing || stroke || erased || drag || imageImports || pendingEditor) {
         return { error:'Finish the current annotation before fitting the page' };
       }
       fitPaper();
@@ -1404,7 +1381,7 @@
     const paperChange = dirtyPaper && (batch.length === dirty.size || dirtyPaper.revision <= revision) ? dirtyPaper : undefined;
     if (paperChange) revision = Math.max(revision, paperChange.revision);
     return { visible, hiding, changes:batch, revision:revision || undefined, edit, clickedOutside, more:batch.length < dirty.size,
-      paper:paperChange?.value, opacity, mode:tool, status:saveError || status, color, weight, ui_changed:changed,
+      paper:paperChange?.value, opacity, mode:tool, status:saveError || status, color, weight, ui_changed:changed, ruler:rulerState,
       pending:printing && imageReady === 'waiting', ...size };
   } });
 })();

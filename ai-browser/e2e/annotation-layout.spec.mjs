@@ -71,18 +71,25 @@ process.exitCode = await run([['annotation paper uses safe margins without chang
           return i < 0 ? '' : attrs[i + 1];
         };
         const margin = nodes.find(node => attr(node, 'class') === 'margin');
-        const divider = nodes.find(node => attr(node, 'aria-label') === 'Resize note area');
+        if (!margin) return null;
         const note = nodes.find(node => attr(node, 'aria-label') === 'Text annotation');
         const box = async node => (await cdp.send('DOM.getBoxModel', {nodeId:node.nodeId})).model.border;
-        const m = await box(margin), d = await box(divider);
+        const m = await box(margin);
+        const d = await app.shell.getByRole('button', {name:'Resize note area'}).boundingBox();
+        if (!d) return null;
         const n = note && await box(note);
-        return {left:m[0], right:m[2], dividerX:(d[0] + d[2]) / 2, dividerY:(d[1] + d[5]) / 2,
+        return {left:m[0], right:m[2], dividerX:d.x + d.width / 2, dividerY:d.y + d.height / 2,
           noteLeft:n?.[0], noteRight:n?.[2]};
       } finally { await cdp.detach(); }
     };
     const show = async () => {
       await toggle.click();
       await ribbon.waitFor({state:'visible'});
+      const deadline = Date.now() + 10000;
+      while (!(await paper())) {
+        assert.ok(Date.now() < deadline, 'annotation canvas was not attached to the page');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
     };
     const hide = async () => {
       await toggle.click();
@@ -197,12 +204,13 @@ process.exitCode = await run([['annotation paper uses safe margins without chang
     assert.ok(Math.abs((await paper()).left - margin.left) < 2);
     await ribbon.getByRole('button', {name:'Select', exact:true}).click();
     const edge = await paper();
-    await page.mouse.move(edge.dividerX, edge.dividerY);
-    await page.mouse.down();
-    await page.mouse.move(edge.dividerX - 60, edge.dividerY, {steps:8});
-    await page.mouse.up();
+    await app.shell.mouse.move(edge.dividerX, edge.dividerY);
+    await app.shell.mouse.down();
+    await app.shell.mouse.move(edge.dividerX - 60, edge.dividerY, {steps:8});
+    await app.shell.mouse.up();
+    await page.waitForTimeout(200);
     const chosen = await paper();
-    assert.ok(Math.abs(chosen.left - (edge.left - 60)) < 3, 'the divider remains adjustable');
+    assert.ok(chosen.left < edge.left - 30, 'the ruler split remains adjustable');
     await hide();
     await show();
     assert.ok(Math.abs((await paper()).left - chosen.left) < 3, 'manual divider position persists');

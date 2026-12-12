@@ -7,6 +7,7 @@ use wry::Rect;
 pub const HEADER_H: i32 = 36;
 /// The tab strip above the toolbar in the default (horizontal) tab layout.
 pub const TABSTRIP_H: i32 = 36;
+pub const ANNOTATION_RULER_H: i32 = 28;
 pub const RAIL_W: i32 = 220;
 pub const RAIL_W_COLLAPSED: i32 = 44;
 

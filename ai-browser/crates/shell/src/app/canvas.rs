@@ -377,11 +377,11 @@ impl AppState {
     pub(super) fn wv_canvas_page_focus(&mut self, id: TabId) {
         let Some(canvas) = self.shown_canvas_of(id) else { return };
         let Some(cell) = self.canvas_of(canvas).and_then(|cv| cv.cell_of(id)) else { return };
-        let (changed, zoomed) = match self.tabs.get_mut(canvas).and_then(|t| t.canvas.as_mut()) {
+        let changed = match self.tabs.get_mut(canvas).and_then(|t| t.canvas.as_mut()) {
             Some(cv) => {
                 let changed = cv.focus != cell;
                 cv.focus = cell;
-                (changed, cv.zoomed)
+                changed
             }
             None => return,
         };
@@ -389,9 +389,7 @@ impl AppState {
             return;
         }
         self.active = Some(id);
-        if zoomed {
-            self.apply_layout();
-        }
+        self.apply_layout();
         if let Some(live) = self.live.get(&id) {
             let _ = live.webview.focus();
         }

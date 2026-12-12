@@ -12,6 +12,11 @@
 
 <div id="app" class="app">
   <div id="canvas-layer" class="canvas-layer" hidden></div>
+  <div id="annotation-ruler" class="annotation-ruler" role="group" aria-label="Annotation ruler" hidden>
+    <div class="annotation-ruler-track"></div>
+    <button type="button" class="ruler-split" aria-label="Resize note area" title="Drag the opacity boundary"></button>
+    <button type="button" class="ruler-edge" aria-label="Resize annotation canvas right edge" title="Drag the canvas edge; press End to reset"></button>
+  </div>
 
   <!-- ── window title bar ─────────────────────────────────────────────── -->
   <!-- Native decorations are on (tao default); this row is the in-window
