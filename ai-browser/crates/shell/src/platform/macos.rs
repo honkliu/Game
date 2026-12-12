@@ -9,7 +9,7 @@ use objc2::runtime::AnyObject;
 use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSMenu,
-    NSMenuItem, NSScreen, NSWindow,
+    NSMenuItem, NSScreen, NSWindow, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSError, NSProcessInfo, NSString};
 use objc2_web_kit::WKContentWorld;
@@ -113,6 +113,14 @@ pub fn shape_webview(webview: &WebView, radius: f64) {
             let _: () = msg_send![layer, setCornerRadius: radius];
             let _: () = msg_send![layer, setMasksToBounds: true];
         }
+    }
+}
+
+pub fn raise_webview(webview: &WebView) {
+    let view = webview.webview();
+    // SAFETY: the live child view and its parent belong to the current UI thread.
+    if let Some(parent) = unsafe { view.superview() } {
+        parent.addSubview_positioned_relativeTo(&view, NSWindowOrderingMode::Above, None);
     }
 }
 

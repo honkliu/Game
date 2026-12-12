@@ -50,6 +50,7 @@
     .sheet { position:absolute; top:0; left:0; }
     .margin { position:absolute; top:0; bottom:0; background:#fffdf4; border-left:1px solid #d5cda9; pointer-events:auto; }
     .surface { position:absolute; inset:0; pointer-events:none; }
+    .surface.texting { pointer-events:auto; cursor:text; }
     .surface.active { pointer-events:auto; cursor:crosshair; touch-action:none; }
     .surface.active ~ .note, .surface.active ~ .note * { pointer-events:none; }
     .mark { position:absolute; background:#ffd54b73; border-radius:2px; }
@@ -429,7 +430,13 @@
     if (!host) {
       host = node('div', '');
       const shadow = host.attachShadow({ mode: 'closed' });
-      shadow.append(node('style', '', paperStyle));
+      if ('adoptedStyleSheets' in shadow && typeof CSSStyleSheet === 'function') {
+        const style = new CSSStyleSheet();
+        style.replaceSync(paperStyle);
+        shadow.adoptedStyleSheets = [style];
+      } else {
+        shadow.append(node('style', '', paperStyle));
+      }
       sheet = node('div', 'sheet');
       margin = node('div', 'margin');
       marks = node('div', 'marks');
@@ -439,7 +446,7 @@
       sheet.addEventListener('pointerdown', e => {
         if (e.isTrusted && e.button === 0 && !e.target.closest('.note')) selectCard();
       });
-      margin.addEventListener('click', e => {
+      surface.addEventListener('click', e => {
         if (!e.isTrusted || tool !== 'text' || printing || !isTap(e)) return;
         e.preventDefault();
         e.stopPropagation();
@@ -475,8 +482,8 @@
     tool = value;
     host.classList.toggle('selecting', value === 'select');
     host.classList.toggle('texting', value === 'text');
+    surface.classList.toggle('texting', value === 'text');
     surface.classList.toggle('active', value === 'ink' || value === 'erase');
-    margin.style.cursor = value === 'text' ? 'text' : '';
     syncFrameHits();
     status = '';
     uiChanged = true;
@@ -687,14 +694,52 @@
     if (!text || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
     const root = card.getRootNode();
     const position = document.caretPositionFromPoint?.(event.clientX, event.clientY, {shadowRoots:[root]});
-    const fallback = !position && document.caretRangeFromPoint?.(event.clientX, event.clientY);
-    const container = position?.offsetNode || fallback?.startContainer;
-    const offset = position?.offset ?? fallback?.startOffset;
-    if (!container || !text.contains(container)) return;
+    const fallback = position && text.contains(position.offsetNode) ? null : document.caretRangeFromPoint?.(event.clientX, event.clientY);
+    const hit = position && text.contains(position.offsetNode) ? [position.offsetNode, position.offset] :
+      fallback && text.contains(fallback.startContainer) ? [fallback.startContainer, fallback.startOffset] : null;
     const range = document.createRange();
-    range.selectNodeContents(text);
-    range.setEnd(container, offset);
-    return range.toString().length;
+    if (hit) {
+      range.selectNodeContents(text);
+      range.setEnd(...hit);
+      return range.toString().length;
+    }
+    const content = text.firstChild;
+    if (!content || content.nodeType !== Node.TEXT_NODE) return;
+    // Older WebKit versions retarget caret hit-testing to the closed shadow host.
+    const segments = [];
+    if (typeof Intl.Segmenter === 'function') {
+      for (const part of new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(content.data)) segments.push(part.index);
+    } else {
+      let offset = 0;
+      for (const char of content.data) { segments.push(offset); offset += char.length; }
+    }
+    segments.push(content.length);
+    const rectAt = index => {
+      range.setStart(content, segments[index]);
+      range.collapse(true);
+      return range.getBoundingClientRect();
+    };
+    const lowerBound = predicate => {
+      let lo = 0, hi = segments.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (predicate(rectAt(mid))) hi = mid; else lo = mid + 1;
+      }
+      return lo;
+    };
+    const at = Math.min(lowerBound(rect => rect.bottom >= event.clientY), segments.length - 1);
+    const distanceY = rect => Math.max(rect.top - event.clientY, event.clientY - rect.bottom, 0);
+    let line = rectAt(at);
+    if (at && distanceY(rectAt(at - 1)) < distanceY(line)) line = rectAt(at - 1);
+    const first = lowerBound(rect => rect.top >= line.top);
+    const last = lowerBound(rect => rect.top > line.top);
+    let best, bestX = Infinity;
+    for (let i = first; i < last; i++) {
+      const rect = rectAt(i);
+      const dx = Math.abs(rect.left - event.clientX);
+      if (rect.height && dx < bestX) { best = segments[i]; bestX = dx; }
+    }
+    return best;
   }
 
   function fresh(x, y, extra = {}) {

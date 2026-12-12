@@ -22,6 +22,18 @@ process.exitCode = await run([['text annotations behave like freeform note conta
     await ribbon.getByRole('button', {name:'Input', exact:true}).click();
     await app.shell.waitForFunction(() => document.querySelector('[data-paper="text"]').getAttribute('aria-pressed') === 'true');
 
+    const cursorCdp = await app.ctx.newCDPSession(page);
+    try {
+      for (const x of [100, 500]) {
+        const {backendNodeId} = await cursorCdp.send('DOM.getNodeForLocation', {x, y:200});
+        const {object} = await cursorCdp.send('DOM.resolveNode', {backendNodeId});
+        const {result} = await cursorCdp.send('Runtime.callFunctionOn', {
+          objectId:object.objectId, functionDeclaration:'function(){return getComputedStyle(this).cursor}', returnByValue:true,
+        });
+        assert.equal(result.value, 'text', 'the input cursor should appear across the paper');
+      }
+    } finally { await cursorCdp.detach(); }
+
     const card = async (label, inspect) => {
       const cdp = await app.ctx.newCDPSession(page);
       try {
@@ -202,6 +214,29 @@ process.exitCode = await run([['text annotations behave like freeform note conta
     await editor.press('Escape');
     await editor.waitFor({state:'detached'});
     await noteBounds('OtXher note');
+    stage = 'editing when shadow caret hit-testing is unavailable';
+    const fallbackPoint = await card('OtXher note', async (cdp, note) => {
+      const {object} = await cdp.send('DOM.resolveNode', {nodeId:note.nodeId});
+      const {result} = await cdp.send('Runtime.callFunctionOn', {
+        objectId:object.objectId, returnByValue:true,
+        functionDeclaration:'function(){const t=this.querySelector(".note-text").firstChild,r=document.createRange();r.setStart(t,2);r.setEnd(t,3);const b=r.getBoundingClientRect();return [b.left+1,(b.top+b.bottom)/2]}',
+      });
+      return result.value;
+    });
+    await page.evaluate(() => {
+      window.savedCaretHitTests = [document.caretPositionFromPoint, document.caretRangeFromPoint];
+      document.caretPositionFromPoint = () => ({offsetNode:document.body, offset:0});
+      document.caretRangeFromPoint = () => null;
+    });
+    await page.mouse.click(...fallbackPoint);
+    await editor.waitFor({state:'visible'});
+    assert.equal(await editor.evaluate(input => input.selectionStart), 2);
+    await editor.press('Escape');
+    await editor.waitFor({state:'detached'});
+    await page.evaluate(() => {
+      [document.caretPositionFromPoint, document.caretRangeFromPoint] = window.savedCaretHitTests;
+      delete window.savedCaretHitTests;
+    });
     stage = 'composing text';
     await page.mouse.click(100, 500);
     await editor.waitFor({state:'visible'});

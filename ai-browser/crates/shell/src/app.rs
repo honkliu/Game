@@ -1652,6 +1652,7 @@ impl AppState {
         let initial = self.resolve_url(&tab.url);
         let pdf = crate::pdf::PdfSession::default();
         let proxy_title = self.proxy();
+        #[cfg(not(target_os = "macos"))]
         let proxy_nav = self.proxy();
         let proxy_dl = self.proxy();
         let proxy_probe = self.proxy();
@@ -1704,7 +1705,13 @@ impl AppState {
             })
             .with_on_page_load_handler({
                 let proxy = self.proxy();
-                move |event, _| {
+                move |event, url| {
+                    #[cfg(target_os = "macos")]
+                    if matches!(event, wry::PageLoadEvent::Started) {
+                        let _ = proxy.send_event(AppMessage::TabNavigated(id, url));
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = url;
                     if matches!(event, wry::PageLoadEvent::Finished) {
                         let _ = proxy.send_event(AppMessage::PageLoaded(id));
                     }
@@ -1717,6 +1724,7 @@ impl AppState {
                         let _ = proxy_pdf.send_event(AppMessage::OpenPdf(id, url));
                         return false;
                     }
+                    #[cfg(not(target_os = "macos"))]
                     let _ = proxy_nav.send_event(AppMessage::TabNavigated(id, url.clone()));
                     !url.starts_with("view-source:")
                 }

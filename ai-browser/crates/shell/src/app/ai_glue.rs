@@ -1124,6 +1124,10 @@ impl AppState {
                     )
                 };
             }
+            #[cfg(target_os = "macos")]
+            if kind == "annotation" {
+                crate::platform::macos::raise_webview(ov);
+            }
             let _ = ov.set_visible(true);
             if focus {
                 let _ = ov.focus();

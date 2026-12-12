@@ -14,7 +14,7 @@ fn main() {
     use tao::event::Event;
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::window::WindowBuilder;
-    use wry::{PageLoadEvent, WebViewBuilder};
+    use wry::{PageLoadEvent, WebViewBuilder, WebViewExtMacOS};
 
     #[derive(Debug)]
     enum Check {
@@ -117,7 +117,8 @@ fn main() {
             });
         let builder = platform::configure(builder, None, name == "shell" || name == "sidebar");
         let builder = if name == "page" {
-            builder.with_html(r#"<html><head><base href="https://fixture.example/"></head><body>
+            builder.with_html(r#"<html><head><base href="https://fixture.example/">
+                <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'unsafe-inline'; style-src 'self'; style-src-attr 'unsafe-inline'"></head><body>
                 <p>A visible passage with enough text to become a cited block.</p>
                 <p hidden>This hidden passage must never reach the assistant.</p>
                 <div style="opacity:0"><p>This transparent passage must never reach the assistant.</p></div>
@@ -131,6 +132,15 @@ fn main() {
         let view = builder.build_as_child(&window).unwrap_or_else(|e| fail(e));
         platform::shape_webview(&view, &window, (0, 0, 400, 300), 6);
         views.insert(name, view);
+    }
+    let shell_view = views["shell"].webview();
+    // SAFETY: the live child view and its parent belong to this UI thread.
+    let parent = unsafe { shell_view.superview() }.unwrap();
+    platform::macos::raise_webview(&views["shell"]);
+    let top = parent.subviews().lastObject().unwrap();
+    let shell_nsview: &objc2_app_kit::NSView = &shell_view;
+    if !std::ptr::eq(&*top, shell_nsview) {
+        fail("overlay webview was not raised above the page");
     }
     let timeout = proxy.clone();
     std::thread::spawn(move || {
@@ -185,7 +195,7 @@ fn main() {
                 }
                 passed.insert("context");
                 let done = proxy.clone();
-                let script = format!("{}\n{}\nJSON.stringify(globalThis.__riverPaper('show', location.href, [], 0, true, null, true, null, 1))",
+                let script = format!("{}\n{}\nconst paper = globalThis.__riverPaper('show', location.href, [], 0, true, null, true, null, 1); paper.hostPosition = getComputedStyle(document.documentElement.lastElementChild).position; JSON.stringify(paper)",
                     include_str!("../ui/annotation-image.js"), include_str!("../ui/annotations.js"));
                 platform::macos::capture(&views["page"], &script, move |result| { let _ = done.send_event(Check::Paper(0, result)); });
                 let done = proxy.clone();
@@ -198,7 +208,7 @@ fn main() {
                 let payload: Value = serde_json::from_str(&result.unwrap_or_else(|e| fail(e))).unwrap();
                 if payload.get("error").is_some() { fail(format!("annotation: {payload}")); }
                 let next = match stage {
-                    0 if payload["visible"] == true => Some("JSON.stringify(globalThis.__riverPaper('control', location.href, [], 0, true, ['text', {}], true, null, 1))"),
+                    0 if payload["visible"] == true && payload["hostPosition"] == "absolute" => Some("JSON.stringify(globalThis.__riverPaper('control', location.href, [], 0, true, ['text', {}], true, null, 1))"),
                     1 if payload["mode"] == "text" => Some("globalThis.__riverPaperRuler('split', 100, false, 0); JSON.stringify(globalThis.__riverPaper('poll', location.href, [], 0, true, null, true, null, 1))"),
                     2 if payload["ruler"]["split"].as_f64().is_some_and(|x| (x - 100.0).abs() < 1.0) => Some("JSON.stringify(globalThis.__riverPaper('control', location.href, [], 0, true, ['ink', {}], true, null, 1))"),
                     3 if payload["mode"] == "ink" => Some("JSON.stringify(globalThis.__riverPaper('hide', location.href, [], 0, true, null, true, null, 1))"),
