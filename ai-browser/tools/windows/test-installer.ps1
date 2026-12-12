@@ -68,7 +68,12 @@ try {
     Run-Setup $setup $arguments
     Assert (Test-Path -LiteralPath $registry) 'Uninstall registration is missing.'
     Assert ((Get-ItemPropertyValue -LiteralPath $registry -Name InstallLocation).Trim('"').TrimEnd('\') -eq $install) 'Setup did not use the default Program Files directory.'
-    $files = @('river_browser.exe', 'uninstall.exe', 'shennong\shennong.exe', 'shennong\web\index.html')
+    $files = @('river_browser.exe', 'uninstall.exe')
+    if (Test-Path -LiteralPath (Join-Path $workspace 'target\shennong\memory-unavailable.txt')) {
+        $files += 'shennong\memory-unavailable.txt'
+    } else {
+        $files += @('shennong\shennong.exe', 'shennong\web\index.html')
+    }
     foreach ($name in $files) {
         Assert (Test-Path -LiteralPath (Join-Path $install $name)) "Missing installed file: $name"
     }

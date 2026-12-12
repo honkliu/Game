@@ -120,6 +120,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         println!("cargo:rustc-env=RIVER_MEMORY_BUNDLED=0");
     } else {
+        let _ = std::fs::remove_file(bundle.join("memory-unavailable.txt"));
+        if std::env::var("PROFILE")? == "release" {
+            let _ = std::fs::remove_file(workspace.join("target/shennong/memory-unavailable.txt"));
+        }
         println!("cargo:rustc-cfg=shennong_bundled");
         println!("cargo:rustc-env=RIVER_MEMORY_BUNDLED=1");
     }

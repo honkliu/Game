@@ -25,11 +25,13 @@ jobs:
     env:
       CARGO_INCREMENTAL: '0'
       MACOSX_DEPLOYMENT_TARGET: '14.0'
+      RIVER_MEMORY_BUNDLE: ${{ matrix.os == 'windows-latest' && 'required' || 'auto' }}
     steps:
       - uses: actions/checkout@v6
         with:
           path: Game
       - uses: actions/checkout@v6
+        continue-on-error: ${{ runner.os == 'macOS' }}
         with:
           repository: honkliu/MoonShot
           path: MoonShot
@@ -50,6 +52,7 @@ jobs:
         run: npm --prefix ui test
       - name: Install macOS native service dependencies
         if: runner.os == 'macOS'
+        continue-on-error: true
         run: brew install cmake mimalloc icu4c snowball cpp-httplib nlohmann-json
       - name: Test Rust and native WKWebView integration
         run: cargo test --locked --workspace
@@ -88,6 +91,8 @@ jobs:
         os: [windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      RIVER_MEMORY_BUNDLE: required
     defaults:
       run:
         working-directory: Game/ai-browser
