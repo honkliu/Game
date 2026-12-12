@@ -21,6 +21,7 @@ fn main() {
         Ready(&'static str),
         Script(&'static str, String),
         Snapshot(Result<String, String>),
+        Paper(u8, Result<String, String>),
         Download(bool),
         PdfPoll,
         Timeout,
@@ -139,7 +140,7 @@ fn main() {
     let mut passed = HashSet::new();
     let mut temporary = Some(dir);
     event_loop.run(move |event, _, flow| {
-        if passed.len() == 6 {
+        if passed.len() == 7 {
             *flow = ControlFlow::Exit;
             return;
         }
@@ -184,10 +185,30 @@ fn main() {
                 }
                 passed.insert("context");
                 let done = proxy.clone();
+                let script = format!("{}\n{}\nJSON.stringify(globalThis.__riverPaper('show', location.href, [], 0, true, null, true, null, 1))",
+                    include_str!("../ui/annotation-image.js"), include_str!("../ui/annotations.js"));
+                platform::macos::capture(&views["page"], &script, move |result| { let _ = done.send_event(Check::Paper(0, result)); });
+                let done = proxy.clone();
                 views["page"].evaluate_script_with_callback(
                     "JSON.stringify = window.originalStringify; document.querySelector('button').click(); document.querySelector('input').value='Mac input'; document.querySelector('button').textContent === 'clicked' && document.querySelector('input').value === 'Mac input'",
                     move |result| { let _ = done.send_event(Check::Script("interaction", result)); },
                 ).unwrap();
+            }
+            Event::UserEvent(Check::Paper(stage, result)) => {
+                let payload: Value = serde_json::from_str(&result.unwrap_or_else(|e| fail(e))).unwrap();
+                if payload.get("error").is_some() { fail(format!("annotation: {payload}")); }
+                let next = match stage {
+                    0 if payload["visible"] == true => Some("JSON.stringify(globalThis.__riverPaper('control', location.href, [], 0, true, ['text', {}], true, null, 1))"),
+                    1 if payload["mode"] == "text" => Some("globalThis.__riverPaperRuler('split', 100, false, 0); JSON.stringify(globalThis.__riverPaper('poll', location.href, [], 0, true, null, true, null, 1))"),
+                    2 if payload["ruler"]["split"].as_f64().is_some_and(|x| (x - 100.0).abs() < 1.0) => Some("JSON.stringify(globalThis.__riverPaper('control', location.href, [], 0, true, ['ink', {}], true, null, 1))"),
+                    3 if payload["mode"] == "ink" => Some("JSON.stringify(globalThis.__riverPaper('hide', location.href, [], 0, true, null, true, null, 1))"),
+                    4 if payload["visible"] == false => { passed.insert("annotation"); None },
+                    _ => fail(format!("annotation stage {stage}: {payload}")),
+                };
+                if let Some(script) = next {
+                    let done = proxy.clone();
+                    platform::macos::capture(&views["page"], script, move |result| { let _ = done.send_event(Check::Paper(stage + 1, result)); });
+                }
             }
             Event::UserEvent(Check::Script("pdf", result)) => {
                 let text: String = serde_json::from_str(&result).unwrap_or_default();
@@ -210,7 +231,7 @@ fn main() {
             Event::UserEvent(Check::Timeout) => fail(format!("timed out; passed {passed:?}")),
             _ => {}
         }
-        if passed.len() == 6 {
+        if passed.len() == 7 {
             eprintln!("WKWebView smoke test passed: {passed:?}");
             views.clear();
             temporary.take().unwrap().close().unwrap();

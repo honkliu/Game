@@ -24,6 +24,10 @@ use crate::keys::{self, Outcome};
 pub type Environment = [u8; 16];
 static ENVIRONMENTS: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    static CAPTURE_WORLD: std::cell::OnceCell<Retained<WKContentWorld>> = const { std::cell::OnceCell::new() };
+}
+
 pub fn environments_constructed() -> u64 {
     ENVIRONMENTS.load(Ordering::Relaxed)
 }
@@ -138,11 +142,15 @@ pub fn capture(
         };
         on_done(result);
     });
-    // A named content world keeps page-replaced JS globals out of the extractor.
-    // The DOM is still page-controlled; this is not Chromium's renderer snapshot API.
+    // Keep the named world alive between calls: WebKit only weakly caches named worlds.
+    let world = CAPTURE_WORLD.with(|world| {
+        world.get_or_init(|| {
+            // SAFETY: this is called only on the main thread with a valid world name.
+            unsafe { WKContentWorld::worldWithName(&NSString::from_str("ai-browser.context"), mtm) }
+        }).clone()
+    });
     // SAFETY: the webview and content world are live UI-thread objects; WebKit copies the block.
     unsafe {
-        let world = WKContentWorld::worldWithName(&NSString::from_str("ai-browser.context"), mtm);
         webview
             .webview()
             .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
