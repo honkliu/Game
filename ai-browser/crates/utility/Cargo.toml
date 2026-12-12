@@ -28,7 +28,6 @@ sha2 = "0.10"
 url = "2"
 
 [dev-dependencies]
-rustblade = { path = "../../../../MoonShot/RustBlade" }
 httparse = "1"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 

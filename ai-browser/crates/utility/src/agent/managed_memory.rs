@@ -133,6 +133,9 @@ fn executable() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("SHENNONG_EXECUTABLE").filter(|path| !path.is_empty()) {
         return Ok(PathBuf::from(path));
     }
+    if env!("RIVER_MEMORY_BUNDLED") == "0" {
+        return Err("River was built without bundled memory; configure an external memory server or SHENNONG_EXECUTABLE".into());
+    }
     let current =
         std::env::current_exe().map_err(|error| format!("locate River executable: {error}"))?;
     let parent = current

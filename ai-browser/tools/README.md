@@ -18,8 +18,13 @@ cargo packager --release
 ```
 
 This builds the release browser and uses Cargo Packager's standard installer
-templates. Cargo builds also build the standalone C++ Shennong service and stage
-its executable and complete web assets in a `shennong` directory beside River.
+templates. Cargo attempts to build the standalone C++ Shennong service and stage
+its executable and web assets in a `shennong` directory beside River. If the
+MoonShot checkout or native build is unavailable, River builds without bundled
+memory and reports a warning. Ordinary browsing and chat remain available; an
+existing memory service or configured external memory MCP can still be used.
+Set `RIVER_MEMORY_BUNDLE=off` to skip the build or `RIVER_MEMORY_BUNDLE=required`
+to make a missing or failed bundle an error (the default is `auto`).
 Windows builds use Visual Studio CMake and vcpkg; macOS builds require CMake,
 `mimalloc`, `icu4c`, `snowball`, `cpp-httplib`, and `nlohmann-json` from Homebrew.
 Linux utility builds require a C++23 compiler (GCC 14 or newer), CMake, and the
@@ -55,7 +60,7 @@ linked statically through `.cargo/config.toml`, so the installer does not need t
 copy architecture-specific Visual C++ runtime DLLs. The standard NSIS installer
 uses all-users mode, requests elevation, and defaults to `%ProgramFiles%\River`.
 Users get the usual installation wizard, shortcuts and registered uninstaller.
-The installer also includes the standalone Shennong service and its web assets.
+When available at build time, the installer also includes Shennong and its web assets.
 If the machine-wide WebView2 runtime is absent, a small NSIS preinstall section
 downloads and runs Microsoft's Evergreen bootstrapper (internet is required then).
 The browser profile in `%LOCALAPPDATA%\native-browser` is preserved on uninstall.

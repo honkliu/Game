@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#![cfg(shennong_bundled)]
 
 mod common;
 mod memory_service;

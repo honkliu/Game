@@ -2,6 +2,7 @@
 //! Drives the real `ai-utility` binary over stdio as a fake shell would.
 
 mod common;
+#[cfg(shennong_bundled)]
 mod memory_service;
 
 mod tabs { pub use ai_platform_contract::identity::TabId; }
@@ -38,6 +39,7 @@ const URL: &str = "https://shop.example/returns";
 
 struct Shell {
     profile: PathBuf,
+    #[cfg(shennong_bundled)]
     _memory: memory_service::MemoryService,
     api: ApiServer,
     api_requests: Receiver<ApiRequest>,
@@ -68,6 +70,7 @@ impl Shell {
         let api = ApiServer::start(path.parent().unwrap().join(format!("{name}-mcp")).as_path(), move |request| {
             api_send.send(request).map_err(|_| "closed".into())
         }).unwrap();
+        #[cfg(shennong_bundled)]
         let memory = memory_service::MemoryService::start(&directory.join("memory"));
         let mut child = Command::new(env!("CARGO_BIN_EXE_ai-utility"))
             .env("AI_BROWSER_CONFIG", &path)
@@ -100,7 +103,7 @@ impl Shell {
         let document = registry.on_document_committed(tab, 0, None, URL).unwrap();
         let scope = RequestScope { profile_id: profile, workspace_id: workspace };
         let version = registry.next_snapshot_version(document.document_token(), &scope).unwrap();
-        Shell { profile:directory, _memory:memory, api, api_requests, child, stdin, rx, stderr, next_id: 100, registry, scope, document, version, tab }
+        Shell { profile:directory, #[cfg(shennong_bundled)] _memory:memory, api, api_requests, child, stdin, rx, stderr, next_id: 100, registry, scope, document, version, tab }
     }
 
     fn send(&mut self, frame: &Frame) {
@@ -293,15 +296,18 @@ fn ask_over_stdio_finishes_exactly_once_with_verifiable_citations() {
     assert_eq!(events.first().map(String::as_str), Some("stage"));
     assert!(events.iter().any(|e| e == "routed") && events.iter().any(|e| e == "delta"));
 
-    let records = std::fs::read_to_string(shell.profile.join("memory").join("records.jsonl")).unwrap();
-    let events: Vec<Value> = records.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!(events.len(), 1, "ordinary chat must archive without a model memory tool call");
-    let turn = &events[0]["item"]["value"];
-    assert_eq!(turn["question"], QUESTION);
-    assert_eq!(turn["answer"], answer.answer);
-    assert_eq!(turn["mode"], "answer");
-    assert_eq!(turn["tools"][0]["name"], "shell_page_snapshot");
-    assert_eq!(turn["page"]["url"], URL);
+    #[cfg(shennong_bundled)]
+    {
+        let records = std::fs::read_to_string(shell.profile.join("memory").join("records.jsonl")).unwrap();
+        let events: Vec<Value> = records.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(events.len(), 1, "ordinary chat must archive without a model memory tool call");
+        let turn = &events[0]["item"]["value"];
+        assert_eq!(turn["question"], QUESTION);
+        assert_eq!(turn["answer"], answer.answer);
+        assert_eq!(turn["mode"], "answer");
+        assert_eq!(turn["tools"][0]["name"], "shell_page_snapshot");
+        assert_eq!(turn["page"]["url"], URL);
+    }
 
     let stderr = shell.shutdown();
     assert!(stderr.contains("event=task.finish") && stderr.contains("provider=extractive"));
@@ -309,6 +315,7 @@ fn ask_over_stdio_finishes_exactly_once_with_verifiable_citations() {
 }
 
 #[test]
+#[cfg(shennong_bundled)]
 fn remember_page_indexes_content_for_another_river_store() {
     let summary = "An observatory explains the beacon.";
     let model = FakeServer::sequence(vec![
@@ -374,6 +381,7 @@ fn remember_page_indexes_content_for_another_river_store() {
 }
 
 #[test]
+#[cfg(shennong_bundled)]
 fn remember_page_keeps_text_when_summary_route_blocks_cloud() {
     let model = FakeServer::start(script_for("This should not be requested."));
     let mut shell = Shell::start(Some(json!({
@@ -400,6 +408,7 @@ fn remember_page_keeps_text_when_summary_route_blocks_cloud() {
 }
 
 #[test]
+#[cfg(shennong_bundled)]
 fn remember_page_keeps_searchable_text_if_the_pdf_capture_is_incomplete() {
     let mut shell = Shell::start(None, "remember-incomplete-pdf");
     let stage = "remember-pdf-0123456789abcdefghijklmn";

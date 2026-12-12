@@ -37,14 +37,14 @@ Spec: `../ai-native-browser-design-and-engineering-backlog.md`.
 
 ## Building with MoonShot memory
 
-Keep the `Game` and `MoonShot` checkouts as siblings (case-sensitive on Linux). Cargo builds the C++ Shennong service with CMake and stages its native bundle beside the browser/utility; see `tools/README.md` for platform dependencies and the `SHENNONG_EXECUTABLE` prebuilt-bundle override. The sibling checkout is build-time only. Rust 1.89 or newer and a C++23 compiler are required. From `Game`:
+For bundled memory, keep the `Game` and `MoonShot` checkouts as siblings (case-sensitive on Linux). Cargo attempts to build the C++ Shennong service with CMake and stage it beside the browser/utility; see `tools/README.md` for native dependencies and the `SHENNONG_EXECUTABLE` prebuilt-bundle override. If the checkout or build is unavailable, River still builds without bundled memory; existing services and configured external memory MCPs remain usable. Set `RIVER_MEMORY_BUNDLE=off` to skip the native build or `RIVER_MEMORY_BUNDLE=required` to require it. Rust 1.89 or newer is required. From `Game`:
 
 ```powershell
 cd ai-browser
 cargo build --locked -p browser
 ```
 
-The resulting `target\debug\river_browser.exe` uses the adjacent `shennong` bundle and discovers or starts memory in the background. Settings > MCP > **Open River memory** opens its UI in another canvas cell or a new tab, depending on the settings page's location. Memory/utility builds also support Linux; the browser UI itself supports Windows/macOS. CI checks out both repositories in this sibling layout.
+When bundled memory is available, the resulting `target\debug\river_browser.exe` discovers or starts it in the background. Settings > MCP > **Open River memory** opens its UI in another canvas cell or a new tab, depending on the settings page's location. Memory/utility builds also support Linux; the browser UI itself supports Windows/macOS. CI checks out both repositories in this sibling layout.
 
 ## Bidirectional interaction
 - In Agent mode, rewriting/revising/expanding selected editable text applies the revision by default without requiring the word "replace"; explicit draft-only requests remain drafts. Shared selection guidance is included even with a customized system template, and only confirmed tool results count as applied edits.

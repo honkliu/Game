@@ -686,6 +686,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(shennong_bundled)]
     fn memory_tools_dispatch_locally_and_writes_keep_existing_approvals() {
         let dir = std::env::temp_dir().join(format!("memory-dispatch-{}-{}", std::process::id(), now_ms()));
         let store = Store::new(&dir);

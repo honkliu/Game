@@ -28,6 +28,10 @@ The UI build is embedded in the executable, just as on Windows. The first Cargo
 build runs the UI build automatically. `AI_BROWSER_SKIP_UI_BUILD=1` requires
 already-built pane assets.
 
+Bundled Shennong memory is optional: if its native build fails, River still
+builds without it. Existing services and configured external memory MCP servers
+remain available. See `tools/README.md` for memory build options.
+
 Settings, history, AI configuration and the session live in
 `~/Library/Application Support/native-browser`. `AI_BROWSER_DATA_DIR` overrides
 that exact directory on either platform, including for isolated test runs.

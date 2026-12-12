@@ -547,13 +547,12 @@ pub(super) fn definitions() -> Vec<ToolDef> {
     ]
 }
 
-#[cfg(test)]
+#[cfg(all(test, shennong_bundled))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::super::{admin, mcp::Hub, store::Store};
     use super::*;
     use crate::provider::Catalog;
-    use rustblade::memory::MemoryStore;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -733,8 +732,9 @@ mod tests {
         let _cleanup = managed_memory::tests::Cleanup(profile.clone());
         let directory = profile.join("memory");
         let locator = {
-            let mut native = MemoryStore::open(&directory).unwrap();
-            native.execute(&json!({"op":"put", "namespace":["other"], "key":"private", "value":{"text":"not River memory"}})).unwrap()["source"]["locator"].clone()
+            let directory = managed_memory::directory(&directory).unwrap();
+            let mut native = managed_memory::Service::connect(&directory).unwrap();
+            native.call("memory_put", &json!({"namespace":["other"], "key":"private", "value":{"text":"not River memory"}})).unwrap()["source"]["locator"].clone()
         };
         let store = Store::new(&profile);
         assert!(store
