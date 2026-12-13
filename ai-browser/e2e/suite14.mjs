@@ -182,7 +182,7 @@ try {
       await settings.getByRole('tab', { name: 'General', exact: true }).waitFor();
       await settings.locator('#density').waitFor();
       const id = (await app.invoke('shell_agent', { operation: 'context_get' })).page.tab_id;
-      for (const section of ['Models', 'Tools', 'Skills', 'MCP', 'Prompts', 'Instructions', 'History', 'Downloads', 'Saved chats']) {
+      for (const section of ['Models', 'Tools', 'Skills', 'MCP', 'Prompts', 'Instructions', 'History', 'Saved chats']) {
         await settings.getByRole('tab', { name: section, exact: true }).click();
         await settings.getByRole('heading', { name: section, exact: true }).waitFor();
         assert.equal((await app.invoke('shell_agent', { operation: 'context_get' })).page.tab_id, id);
@@ -192,18 +192,16 @@ try {
       await app.invoke('shell_ui', { operation: 'shortcut', name: 'open_history' });
       await settings.getByRole('searchbox', { name: 'Search history', exact: true }).fill('127.0.0.1');
       await settings.locator('.ag-row-main').first().waitFor();
-      await app.invoke('shell_ui', { operation: 'shortcut', name: 'open_downloads' });
-      await settings.getByRole('heading', { name: 'Downloads', exact: true }).waitFor();
-      assert.equal((await app.invoke('shell_agent', { operation: 'context_get' })).page.tab_id, id);
       await settings.reload();
-      await settings.getByRole('heading', { name: 'Downloads', exact: true }).waitFor();
+      await settings.getByRole('heading', { name: 'History', exact: true }).waitFor();
+      assert.equal(await settings.getByRole('tab', { name: 'Downloads', exact: true }).count(), 0);
       await back();
       const page = await app.pageWith(/127\.0\.0\.1:\d+\/$/);
       await page.evaluate(() => window.ipc?.postMessage(JSON.stringify({ id: 909, cmd: 'shell_ai', payload: { operation: 'provider_delete', id: 'custom' } })));
       await sleep(150);
       assert.ok(config().providers.some(provider => provider.id === 'custom'), 'ordinary page cannot use the Settings bridge');
     }],
-    ['History deletion and completed download actions work inside Settings', async () => {
+    ['History deletion and downloads folder access', async () => {
       const historyUrl = `http://127.0.0.1:${fixtures.port}/other?history-delete=1&details=${'long-details-'.repeat(60)}`;
       const historyTitle = 'A very long history title '.repeat(30).trim();
       await app.invoke('shell_page_navigate', { url: historyUrl });
@@ -213,7 +211,7 @@ try {
       await waitFor(async () => (await app.invoke('shell_history', { operation: 'query', tokens: 'history-delete' })).rows.some(row => row.title === historyTitle));
       await app.invoke('shell_settings', { operation: 'open', section: 'history' });
       await settings.getByRole('searchbox', { name: 'Search history', exact: true }).fill('history-delete');
-      const historyEntry = settings.locator('.browser-history-entry .ag-row-main').first();
+      const historyEntry = settings.locator('.browser-history-entry .ag-row-main').filter({ hasText: historyTitle }).first();
       await historyEntry.waitFor();
       assert.equal(await historyEntry.textContent(), historyTitle);
       assert.equal(await historyEntry.locator('small').count(), 0, 'full URLs are not expanded in the list');
@@ -229,16 +227,31 @@ try {
       await settings.getByText('No matching history.', { exact: true }).waitFor();
       const cdp = await app.browser.newBrowserCDPSession();
       await cdp.send('Browser.setDownloadBehavior', { behavior: 'default' });
+      const downloadDir = path.join(app.profile, 'downloads');
+      fs.mkdirSync(downloadDir, { recursive: true });
+      await app.invoke('shell_settings', { operation: 'set', key: 'download_dir', value: downloadDir });
       await back();
       await app.invoke('shell_page_navigate', { url: `http://127.0.0.1:${attachment.port}/file` });
-      await app.invoke('shell_ui', { operation: 'shortcut', name: 'open_downloads' });
       const download = await waitFor(async () => (await app.invoke('shell_settings', { operation: 'state_get' })).downloads.find(download => download.state === 'completed'));
       try {
-        await settings.getByText(download.file, { exact: true }).waitFor();
         assert.equal(path.basename(download.path), downloadName);
         assert.equal(fs.readFileSync(download.path, 'utf8'), 'settings download fixture');
-        await settings.getByRole('button', { name: 'Remove from list', exact: true }).click();
-        await settings.getByText('No downloads yet.', { exact: true }).waitFor();
+        for (const open of [
+          () => app.shell.locator('#btn-downloads').click(),
+          () => app.invoke('shell_ui', { operation: 'shortcut', name: 'open_downloads' }),
+        ]) {
+          await back();
+          await open();
+          await waitFor(async () => {
+            const state = await app.invoke('shell_tab', { operation: 'list' });
+            const current = state.tabs.find(tab => tab.tab_id === state.active_tab);
+            return current && current.url.startsWith('native://files?') &&
+              new URL(current.url).searchParams.get('path')?.toLowerCase() === downloadDir.toLowerCase();
+          });
+          assert.equal((await app.invoke('shell_settings', { operation: 'state_get' })).downloads.length, 1,
+            'opening the folder does not start another download');
+        }
+        await app.invoke('shell_download', { operation: 'entry_remove', download_id: download.id });
         assert.ok(fs.existsSync(download.path), 'removing a list entry does not delete the file');
       } finally {
         if (path.basename(download.path) === downloadName && fs.existsSync(download.path)

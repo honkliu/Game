@@ -10,6 +10,7 @@ const MAX_NOTES: usize = 200;
 const MAX_REPLY: usize = 2_000_000;
 const MAX_PAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IMAGE: usize = 384_000;
+const MAX_NOTE_BYTES: usize = 128_000;
 
 #[derive(Default)]
 pub(super) struct View {
@@ -21,6 +22,7 @@ pub(super) struct View {
     initialized: bool,
     ribbon_needs_sync: bool,
     control_args: Option<Value>,
+    pending_route: Option<String>,
 }
 
 pub(super) struct Editor {
@@ -54,13 +56,14 @@ pub(super) enum Finish {
     Tool(u64, Control),
     Fit,
     AskAi,
+    Route,
 }
 
 impl Finish {
     pub(super) fn request(self) -> Option<u64> {
         match self {
             Self::Hide(req) | Self::Export(req) | Self::Remember(req) | Self::Tool(req, _) => Some(req),
-            Self::Fit | Self::AskAi => None,
+            Self::Fit | Self::AskAi | Self::Route => None,
         }
     }
 }
@@ -109,11 +112,13 @@ pub enum Action {
     Restore,
     Refresh,
     CheckPdf(u64),
+    Route(u64),
+    Resume,
 }
 
 impl Action {
     fn is_background(self) -> bool {
-        matches!(self, Self::Poll | Self::Refresh)
+        matches!(self, Self::Poll | Self::Refresh | Self::Resume)
     }
 }
 
@@ -158,7 +163,7 @@ fn valid_note(note: &Value) -> bool {
         )
         && number("y", 0.0, 700_000.0)
         && number("dy", -700_000.0, 700_000.0)
-        && note["text"].as_str().is_some_and(|s| s.len() <= 16_000)
+        && note["text"].as_str().is_some_and(|s| s.encode_utf16().count() <= 16_000)
         && note["quote"].as_str().is_some_and(|s| s.len() <= 4096)
         && note["hint"].as_str().is_some_and(|s| s.len() <= 1024)
         && matches!(
@@ -168,7 +173,7 @@ fn valid_note(note: &Value) -> bool {
         && (note["w"].is_null() || number("w", 16.0, 3_000.0))
         && (note["h"].is_null() || number("h", 16.0, 3_000.0))
         && match note["kind"].as_str().unwrap_or("text") {
-            "text" => note.to_string().len() <= 24_000,
+            "text" => note.to_string().len() <= MAX_NOTE_BYTES,
             "image" => {
                 note["image"].as_str().is_some_and(|image| {
                     image.len() <= MAX_IMAGE
@@ -182,7 +187,7 @@ fn valid_note(note: &Value) -> bool {
                                         .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
                             })
                 }) && number("aspect", 0.02, 50.0)
-                    && note.to_string().len() <= MAX_IMAGE + 24_000
+                    && note.to_string().len() <= MAX_IMAGE + MAX_NOTE_BYTES
             }
             "ink" => {
                 note.to_string().len() <= 32_000
@@ -207,7 +212,77 @@ fn valid_note(note: &Value) -> bool {
         }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_limit_matches_the_editor_utf16_limit() {
+        let mut note = json!({"id":"00000000000000000000000000000000", "kind":"text",
+            "x":0, "y":0, "dy":0, "text":"中".repeat(16_000), "quote":"", "hint":"", "mark":"none"});
+        assert!(valid_note(&note));
+        note["text"] = json!("😀".repeat(8_000));
+        assert!(valid_note(&note));
+        note["text"] = json!("😀".repeat(8_001));
+        assert!(!valid_note(&note));
+    }
+}
+
 impl AppState {
+    pub(super) fn annotation_route_probe(&mut self, tab: TabId, raw: &str) -> bool {
+        if raw.len() > 8_192 { return false; }
+        let Ok(value) = serde_json::from_str::<Value>(raw) else { return false };
+        if value["ai"] != "route" { return false; }
+        let Some(url) = value["url"].as_str() else { return true };
+        let Some(page) = self.tabs.get(tab) else { return true };
+        let (Ok(old), Ok(new)) = (url::Url::parse(&page.url), url::Url::parse(url)) else { return true };
+        if !matches!(new.scheme(), "http" | "https") || old.origin() != new.origin() ||
+            self.live.get(&tab).and_then(|live| live.webview.url().ok()).as_deref() != Some(url) {
+            return true;
+        }
+        if page.url == url && self.live.get(&tab).is_none_or(|live| live.annotations.pending_route.is_none()) {
+            return true;
+        }
+        if let Some(live) = self.live.get_mut(&tab) { live.annotations.pending_route = Some(url.to_owned()); }
+        self.annotation_route_drain(tab);
+        true
+    }
+
+    fn annotation_route_drain(&mut self, tab: TabId) {
+        let Some(live) = self.live.get(&tab) else { return };
+        if live.annotations.pending_route.is_none() || live.annotations.busy { return; }
+        if self.annotation_editor.as_ref().is_some_and(|editor| editor.tab == tab) {
+            if self.annotation_editor.as_ref().is_some_and(|editor| editor.finish.is_none()) {
+                let _ = self.finish_annotation_first(tab, Finish::Route);
+            }
+            return;
+        }
+        if live.annotations.visible {
+            if let Ok(document) = self.annotation_target(tab) {
+                if let Err(error) = self.annotation_start(tab, document, Action::Route(0)) {
+                    self.note(format!("Annotation route: {error}"));
+                }
+            }
+        } else {
+            self.annotation_route_complete(tab, false);
+        }
+    }
+
+    fn annotation_route_complete(&mut self, tab: TabId, resume: bool) {
+        let Some(url) = self.live.get_mut(&tab).and_then(|live| live.annotations.pending_route.take()) else { return };
+        if self.live.get(&tab).and_then(|live| live.webview.url().ok()).as_deref() != Some(url.as_str()) { return; }
+        self.on_navigation(tab, &url);
+        if let Some(page) = self.tabs.get_mut(tab) { page.loading = false; }
+        self.emit_tabs();
+        if resume {
+            if let Ok(document) = self.annotation_target(tab) {
+                if let Err(error) = self.annotation_start(tab, document, Action::Resume) {
+                    self.note(format!("Annotation route: {error}"));
+                }
+            }
+        }
+    }
+
     pub(super) fn annotation_navigation(&mut self, tab: TabId) {
         if self
             .annotation_editor
@@ -302,7 +377,7 @@ impl AppState {
         if editor.tab != tab
             || editor.finish.is_some()
             || editor.note["kind"] == "image"
-                && !matches!(finish, Finish::Hide(_) | Finish::Fit | Finish::AskAi | Finish::Tool(_, Control::Select | Control::Clear))
+                && !matches!(finish, Finish::Hide(_) | Finish::Fit | Finish::AskAi | Finish::Route | Finish::Tool(_, Control::Select | Control::Clear))
         {
             return Err("Finish editing the current annotation first".into());
         }
@@ -519,6 +594,9 @@ impl AppState {
             Action::Control(_, _, false) => "control",
             Action::Control(_, _, true) => "refresh-control",
             Action::FinishHide(_, _) => "finish-hide",
+            Action::Route(0) => "hide",
+            Action::Route(_) => "finish-hide",
+            Action::Resume => "show",
             Action::Poll => "poll",
             Action::Measure(_) => "measure",
             Action::Fit(_) => "fit",
@@ -535,6 +613,7 @@ impl AppState {
         };
         let ack = match action {
             Action::FinishHide(_, revision) => revision,
+            Action::Route(revision) => revision,
             _ => 0,
         };
         let paper = if matches!(operation, "show" | "measure") {
@@ -673,9 +752,13 @@ impl AppState {
                     live.annotations.busy = false;
                     live.annotations.request = false;
                 }
+                if matches!(action, Action::Route(_) | Action::Resume) {
+                    live.annotations.pending_route = None;
+                }
             }
             self.annotation_failure(action, error);
         }
+        self.annotation_route_drain(tab);
     }
 
     fn annotation_failure(&mut self, action: Action, error: String) {
@@ -770,6 +853,15 @@ impl AppState {
                 {
                     self.annotation_failure(Action::FinishHide(req, revision), error);
                 }
+            }
+            Action::Route(_) if result["hiding"] == true => {
+                self.annotation_start(tab, document, Action::Route(revision))?;
+            }
+            Action::Route(_) => self.annotation_route_complete(tab, true),
+            Action::Resume => {
+                if let Some(live) = self.live.get_mut(&tab) { live.annotations.visible = result["visible"] == true; }
+                if self.active == Some(tab) { self.apply_layout(); self.annotation_emit_mode(tab, &result); }
+                self.emit_tabs();
             }
             Action::Toggle(req) | Action::FinishHide(req, _) => {
                 if let Some(live) = self.live.get_mut(&tab) {
@@ -1236,6 +1328,7 @@ impl AppState {
                 Finish::Tool(req, command) => {
                     self.annotation_start(tab, document, Action::Control(req, command, true))
                 }
+                Finish::Route => { self.annotation_route_drain(tab); Ok(()) }
             };
             if let Err(error) = result {
                 if let Some(req) = finish.request() {

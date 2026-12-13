@@ -11,7 +11,8 @@
   let decodeRun = 0, decodeDeadline = 0, lastOrder = 0;
   const encoder = new TextEncoder();
   let tool = 'select', stroke, erased, hover, sequence = 0, imageImports = 0, imageReady = 'ready';
-  let frameStyle, imageImportRun = 0;
+  let frameStyle, imageImportRun = 0, topLayerObserver, topLayerSpacer;
+  const frameDocuments = new Set();
   let adaptive, adaptiveAuto = false, fitLayout, resumeFit;
   let color = '#172033', weight = 2, status = '', saveError = '', uiChanged = true, press, pageClicked = false;
   const tip = { set textContent(value) { status = value; uiChanged = true; } };
@@ -468,7 +469,17 @@
     }
     host.classList.toggle('print', printing);
     host.hidden = false;
+    syncTopLayer();
+    syncFrameDocuments();
     syncFrameHits();
+    if (!topLayerObserver) {
+      topLayerObserver = new MutationObserver(records => {
+        if (records.some(record => record.type === 'attributes' || [...record.removedNodes].some(n => n === host || n.contains?.(host)))) syncTopLayer();
+        if (records.some(record => [...record.addedNodes, ...record.removedNodes].some(n => n.nodeType === Node.ELEMENT_NODE &&
+          (n.matches('iframe,frame') || n.querySelector('iframe,frame'))))) syncFrameDocuments();
+      });
+      topLayerObserver.observe(document, {subtree:true, childList:true, attributes:true, attributeFilter:['open']});
+    }
     if (!resize && typeof ResizeObserver === 'function') {
       resize = new ResizeObserver(scheduleLayout);
       resize.observe(html());
@@ -491,7 +502,7 @@
 
   function syncFrameHits() {
     if (!('adoptedStyleSheets' in document)) return;
-    const active = visible && !printing && host?.isConnected && (tool === 'text' || tool === 'select');
+    const active = visible && !printing && host?.isConnected && tool === 'text';
     const sheets = document.adoptedStyleSheets;
     // Let clicks over embedded documents reach the paper without intercepting text drags elsewhere.
     if (active && !sheets.includes(frameStyle)) {
@@ -502,6 +513,74 @@
       document.adoptedStyleSheets = [...sheets, frameStyle];
     } else if (!active && sheets.includes(frameStyle)) {
       document.adoptedStyleSheets = sheets.filter(style => style !== frameStyle);
+    }
+  }
+
+  function syncFrameDocuments() {
+    const found = new Set();
+    const walk = root => {
+      for (const element of root.querySelectorAll('*')) {
+        if (element.shadowRoot) walk(element.shadowRoot);
+        if (!element.matches('iframe,frame')) continue;
+        try {
+          const doc = element.contentDocument;
+          if (doc && !found.has(doc)) { found.add(doc); walk(doc); }
+        } catch {}
+      }
+    };
+    walk(document);
+    for (const doc of frameDocuments) {
+      if (!found.has(doc)) {
+        doc.removeEventListener('scroll', scheduleLayout, true);
+        doc.removeEventListener('selectionchange', rememberSelection);
+        frameDocuments.delete(doc);
+      }
+    }
+    for (const doc of found) if (!frameDocuments.has(doc)) {
+      doc.addEventListener('scroll', scheduleLayout, {capture:true, passive:true});
+      doc.addEventListener('selectionchange', rememberSelection);
+      frameDocuments.add(doc);
+    }
+  }
+
+  function syncTopLayer() {
+    if (!host || typeof host.showPopover !== 'function') return;
+    const roots = [document];
+    for (let i = 0; i < roots.length; i++) {
+      for (const element of roots[i].querySelectorAll('*')) if (element.shadowRoot) roots.push(element.shadowRoot);
+    }
+    let modals = [], popovers = [];
+    try {
+      for (const root of roots) {
+        modals.push(...root.querySelectorAll('dialog:modal'));
+        popovers.push(...root.querySelectorAll(':popover-open'));
+      }
+    } catch { return; }
+    const modal = modals.at(-1);
+    const topLayer = visible && !printing && (modal || popovers.some(item => item !== host));
+    const parent = topLayer && modal ? modal : html();
+    if (host.parentNode !== parent) {
+      if (host.matches(':popover-open')) host.hidePopover();
+      parent.append(host);
+    }
+    if (topLayer) {
+      if (!topLayerSpacer) {
+        topLayerSpacer = node('div', '');
+        topLayerSpacer.style.cssText = 'position:absolute!important;left:0!important;top:0!important;visibility:hidden!important;pointer-events:none!important';
+        html().append(topLayerSpacer);
+      }
+      host.setAttribute('popover', 'manual');
+      for (const [name, value] of [['position','fixed'],['inset','auto'],['left',-scrollX + 'px'],['top',-scrollY + 'px'],
+        ['margin','0'],['padding','0'],['border','0'],['background','transparent'],['overflow','visible']]) {
+        host.style.setProperty(name, value, 'important');
+      }
+      if (!host.matches(':popover-open')) host.showPopover();
+    } else {
+      if (host.matches(':popover-open')) host.hidePopover();
+      host.removeAttribute('popover');
+      for (const name of ['position','inset','left','top','margin','padding','border','background','overflow']) host.style.removeProperty(name);
+      topLayerSpacer?.remove();
+      topLayerSpacer = null;
     }
   }
 
@@ -561,18 +640,51 @@
     const cached = ranges.get(note.id);
     if (cached?.startContainer.isConnected && cached.endContainer.isConnected && cached.toString() === note.quote) return cached;
     if (!note.quote || !document.body) return null;
+    let scope = document;
+    if (Array.isArray(note.anchor?.frames)) {
+      for (const frame of note.anchor.frames.slice(0, 16)) {
+        try {
+          for (const host of (frame.hosts || []).slice(0, 16)) scope = scope.querySelector(host)?.shadowRoot;
+          const element = scope?.querySelector(frame.selector);
+          scope = element?.contentDocument;
+          if (!scope || scope.location.href !== frame.url) return null;
+        } catch { return null; }
+      }
+    }
+    if (Array.isArray(note.anchor?.hosts)) {
+      for (const host of note.anchor.hosts.slice(0, 16)) {
+        try { scope = scope.querySelector(host)?.shadowRoot; } catch { return null; }
+        if (!scope) return null;
+      }
+    }
     let target;
-    try { if (note.hint) target = document.querySelector(note.hint); } catch {}
-    for (const root of new Set([target, document.body])) {
+    try { if (note.hint) target = scope.querySelector(note.hint); } catch {}
+    for (const root of new Set([target, scope.nodeType === Node.DOCUMENT_NODE ? scope.body : scope])) {
       if (!root) continue;
       const [text, nodes] = textNodes(root);
-      const at = text.indexOf(note.quote);
-      if (at < 0 || text.indexOf(note.quote, at + 1) !== -1) continue;
+      let at = text.indexOf(note.quote);
+      if (at < 0) continue;
+      if (text.indexOf(note.quote, at + 1) !== -1) {
+        const saved = note.anchor;
+        if (!saved || typeof saved.before !== 'string' || typeof saved.after !== 'string') continue;
+        let best = -1, bestScore = -1, bestDistance = Infinity, tied = false;
+        for (let i = at; i !== -1; i = text.indexOf(note.quote, i + 1)) {
+          let score = 0;
+          for (let n = 1; n <= saved.before.length && text[i - n] === saved.before[saved.before.length - n]; n++) score++;
+          for (let n = 0; n < saved.after.length && text[i + note.quote.length + n] === saved.after[n]; n++) score++;
+          const distance = root === target && Number.isSafeInteger(saved.offset) ? Math.abs(i - saved.offset) : Infinity;
+          if (score > bestScore || score === bestScore && distance < bestDistance) {
+            best = i; bestScore = score; bestDistance = distance; tied = false;
+          } else if (score === bestScore && distance === bestDistance) tied = true;
+        }
+        if (tied || !bestScore && bestDistance !== 0) continue;
+        at = best;
+      }
       const end = at + note.quote.length;
       const first = nodes.find(([n, i]) => i <= at && i + n.length > at);
       const last = nodes.find(([n, i]) => i < end && i + n.length >= end);
       if (first && last) {
-        const range = document.createRange();
+        const range = (root.ownerDocument || root).createRange();
         range.setStart(first[0], at - first[1]);
         range.setEnd(last[0], end - last[1]);
         ranges.set(note.id, range);
@@ -583,8 +695,10 @@
   }
 
   function selector(el) {
+    if (el?.nodeType !== Node.ELEMENT_NODE) return '';
     const parts = [];
-    while (el && el !== document.body && parts.length < 12) {
+    const body = el?.ownerDocument?.body;
+    while (el && el !== body && parts.length < 12) {
       if (el.id) { parts.unshift('#' + CSS.escape(el.id)); break; }
       let n = 1;
       for (let prev = el.previousElementSibling; prev; prev = prev.previousElementSibling) n++;
@@ -592,6 +706,78 @@
       el = el.parentElement;
     }
     return parts.join('>').slice(0, 1000);
+  }
+
+  function selectionAnchor(range, target) {
+    let root = target.getRootNode();
+    const hosts = [];
+    while (root.nodeType === Node.DOCUMENT_FRAGMENT_NODE && root.host) {
+      if (root.mode !== 'open' || hosts.length >= 16) return;
+      hosts.unshift(selector(root.host));
+      root = root.host.getRootNode();
+    }
+    const frames = [];
+    while (root !== document) {
+      if (root.nodeType !== Node.DOCUMENT_NODE || frames.length >= 16) return;
+      let frame;
+      try { frame = root.defaultView?.frameElement; } catch { return; }
+      if (!frame) return;
+      let frameRoot = frame.getRootNode();
+      const frameHosts = [];
+      while (frameRoot.nodeType === Node.DOCUMENT_FRAGMENT_NODE && frameRoot.host) {
+        if (frameRoot.mode !== 'open' || frameHosts.length >= 16) return;
+        frameHosts.unshift(selector(frameRoot.host));
+        frameRoot = frameRoot.host.getRootNode();
+      }
+      frames.unshift({selector:selector(frame), hosts:frameHosts, url:root.location.href});
+      root = frameRoot;
+    }
+    const [text, nodes] = textNodes(target);
+    const start = nodes.find(([node]) => node === range.startContainer);
+    if (!start) return {hosts, frames};
+    const at = start[1] + range.startOffset;
+    const quote = range.toString();
+    return {hosts, frames, offset:at, before:text.slice(Math.max(0, at - 64), at), after:text.slice(at + quote.length, at + quote.length + 64)};
+  }
+
+  function mappedRect(rect, range, clip = false) {
+    let left = rect.left, top = rect.top, right = rect.right, bottom = rect.bottom;
+    let doc = range.startContainer.ownerDocument;
+    const clipAncestors = start => {
+      let el = start?.nodeType === Node.ELEMENT_NODE ? start : start?.parentElement || start?.getRootNode().host;
+      while (el) {
+        const style = el.ownerDocument.defaultView.getComputedStyle(el);
+        if (el !== el.ownerDocument.documentElement && el !== el.ownerDocument.scrollingElement &&
+            /(auto|scroll|hidden|clip)/.test(style.overflowX + ' ' + style.overflowY)) {
+          const bounds = el.getBoundingClientRect();
+          const sx = el.offsetWidth ? bounds.width / el.offsetWidth : 1;
+          const sy = el.offsetHeight ? bounds.height / el.offsetHeight : 1;
+          const x = bounds.left + el.clientLeft * sx, y = bounds.top + el.clientTop * sy;
+          if (/(auto|scroll|hidden|clip)/.test(style.overflowX)) { left = Math.max(left, x); right = Math.min(right, x + el.clientWidth * sx); }
+          if (/(auto|scroll|hidden|clip)/.test(style.overflowY)) { top = Math.max(top, y); bottom = Math.min(bottom, y + el.clientHeight * sy); }
+        }
+        el = el.parentElement || el.getRootNode().host;
+      }
+    };
+    if (clip) clipAncestors(range.commonAncestorContainer);
+    while (doc && doc !== document) {
+      let frame;
+      try { frame = doc.defaultView?.frameElement; } catch { return null; }
+      if (!frame) return null;
+      const bounds = frame.getBoundingClientRect();
+      const sx = frame.offsetWidth ? bounds.width / frame.offsetWidth : 1;
+      const sy = frame.offsetHeight ? bounds.height / frame.offsetHeight : 1;
+      const x = bounds.left + frame.clientLeft * sx, y = bounds.top + frame.clientTop * sy;
+      left = x + left * sx; right = x + right * sx;
+      top = y + top * sy; bottom = y + bottom * sy;
+      if (clip) {
+        left = Math.max(left, x); right = Math.min(right, x + frame.clientWidth * sx);
+        top = Math.max(top, y); bottom = Math.min(bottom, y + frame.clientHeight * sy);
+        clipAncestors(frame);
+      }
+      doc = frame.ownerDocument;
+    }
+    return {left, top, width:Math.max(0, right - left), height:Math.max(0, bottom - top)};
   }
 
   function layout(resolveAnchors = false) {
@@ -611,7 +797,7 @@
       const stored = ranges.get(note.id);
       const range = resolveAnchors ? anchor(note) :
         (stored?.startContainer.isConnected && stored.endContainer.isConnected ? stored : null);
-      const rect = range?.getBoundingClientRect();
+      const rect = range && mappedRect(range.getBoundingClientRect(), range);
       const y = Math.max(0, rect?.height ? rect.top + scrollY + note.dy : note.y);
       const card = cards.get(note.id);
       if (card && drag?.card === card) {
@@ -628,7 +814,9 @@
         height = Math.max(height, y + card.offsetHeight + 8);
       }
       if (range && note.mark !== 'none') {
-        for (const r of Array.from(range.getClientRects()).slice(0, 128)) {
+        for (const original of Array.from(range.getClientRects()).slice(0, 128)) {
+          const r = mappedRect(original, range, true);
+          if (!r) continue;
           if (!r.width || !r.height) continue;
           const mark = node('span', 'mark ' + note.mark);
           Object.assign(mark.style, { left: r.left + scrollX + 'px', top: r.top + scrollY + 'px',
@@ -638,6 +826,10 @@
       }
     }
     sheet.style.height = Math.ceil(height) + 'px';
+    if (topLayerSpacer) {
+      topLayerSpacer.style.width = Math.ceil(full) + 'px';
+      topLayerSpacer.style.height = Math.ceil(height) + 'px';
+    }
     positionDelete();
     return { width: Math.ceil(Math.max(source, full)), height: Math.ceil(height) };
   }
@@ -761,7 +953,14 @@
 
   function rememberSelection() {
     if (!visible || printing) return;
-    const selection = window.getSelection();
+    let view = window;
+    try {
+      while (view.document.activeElement?.matches('iframe,frame') && view.document.activeElement.contentWindow) {
+        view = view.document.activeElement.contentWindow;
+        void view.document;
+      }
+    } catch { return; }
+    const selection = view.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return;
     const range = selection.getRangeAt(0);
     if (!range.startContainer.parentElement?.closest('input,textarea,[contenteditable=true]') &&
@@ -778,11 +977,12 @@
       return;
     }
     if (notes.size >= MAX_NOTES) { tip.textContent = 'This page has 200 annotations'; return; }
-    const r = selected.getBoundingClientRect();
-    if (!r.height) return;
+    const r = mappedRect(selected.getBoundingClientRect(), selected);
+    if (!r?.height) return;
     const ancestor = selected.commonAncestorContainer;
+    const target = ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement || ancestor.getRootNode();
     const note = fresh(sourceWidth() * (1 - cover) + 16, r.top + scrollY, {
-      quote, mark, hint: selector(ancestor.nodeType === Node.ELEMENT_NODE ? ancestor : ancestor.parentElement),
+      quote, mark, hint: selector(target), anchor:selectionAnchor(selected, target),
     });
     ranges.set(note.id, selected.cloneRange());
     put(note);
@@ -1191,7 +1391,17 @@
   function detach() {
     selectCard();
     cancelInteractions();
+    topLayerObserver?.disconnect();
+    topLayerObserver = null;
+    for (const doc of frameDocuments) {
+      doc.removeEventListener('scroll', scheduleLayout, true);
+      doc.removeEventListener('selectionchange', rememberSelection);
+    }
+    frameDocuments.clear();
+    if (host?.matches(':popover-open')) host.hidePopover();
     host?.remove();
+    topLayerSpacer?.remove();
+    topLayerSpacer = null;
     clearFit(false);
     restoreAdaptive();
     if (paperOverflow) {
@@ -1213,7 +1423,15 @@
     }
     scheduleLayout();
   });
-  addEventListener('scroll', scheduleLayout, { passive: true });
+  addEventListener('scroll', () => {
+    if (topLayerSpacer && host) {
+      host.style.setProperty('left', -scrollX + 'px', 'important');
+      host.style.setProperty('top', -scrollY + 'px', 'important');
+    }
+    scheduleLayout();
+  }, { passive: true, capture: true });
+  document.addEventListener('toggle', e => { if (e.target !== host && visible) syncTopLayer(); }, true);
+  document.addEventListener('load', e => { if (visible && e.target.matches?.('iframe,frame')) syncFrameDocuments(); }, true);
   document.addEventListener('selectionchange', rememberSelection);
   document.addEventListener('pointermove', e => { if (visible && e.isTrusted) hover = position(e); }, true);
   addEventListener('pointerdown', e => {
@@ -1272,7 +1490,8 @@
   } });
 
   Object.defineProperty(globalThis, '__riverPaper', { value(operation, url, saved, ack = 0, active = true, control, editorFree = true, paper, zoom = 1) {
-    if (location.href !== url || !html() || !document.body || document.contentType === 'application/pdf') {
+    const finishingRoute = activeUrl === url && ['poll','hide','finish-hide'].includes(operation);
+    if (location.href !== url && !finishingRoute || !html() || !document.body || document.contentType === 'application/pdf') {
       return { error: 'The web page changed or cannot be annotated' };
     }
     if (activeUrl && activeUrl !== url) {

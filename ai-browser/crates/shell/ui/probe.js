@@ -160,16 +160,26 @@
     e.preventDefault();
     post({ ai: 'zoom', dir: e.deltaY < 0 ? 1 : -1 });
   }, { passive: false, capture: true });
+  var routeTimers = [];
+  function reportRoute() {
+    routeTimers.forEach(clearTimeout);
+    routeTimers = [];
+    // The native webview's URL can lag behind history changes.
+    [0, 100, 500, 1500, 5000].forEach(function (delay) {
+      routeTimers.push(setTimeout(function () { post({ ai: 'route', url: location.href }); }, delay));
+    });
+    notify('route');
+  }
   ['pushState', 'replaceState'].forEach(function (name) {
     var original = history[name];
     history[name] = function () {
       var result = original.apply(this, arguments);
-      notify('route');
+      reportRoute();
       return result;
     };
   });
-  window.addEventListener('popstate', function () { notify('route'); });
-  window.addEventListener('hashchange', function () { notify('route'); });
+  window.addEventListener('popstate', reportRoute);
+  window.addEventListener('hashchange', reportRoute);
   window.addEventListener('load', function () { notify('load'); });
 
   // Document-space rectangle flash, in a closed shadow root so page CSS cannot touch it.

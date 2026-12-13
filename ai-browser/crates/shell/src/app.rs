@@ -1168,7 +1168,7 @@ impl AppState {
         }
         match verb {
             "pin-tab" => self.wv_ui_shortcut("toggle_pin", Value::Null),
-            "downloads" => self.wv_settings_section_open("downloads", None),
+            "downloads" => self.wv_downloads_open(),
             "history" => self.wv_settings_section_open("history", None),
             "settings" => {
                 self.wv_settings_open();
@@ -1253,7 +1253,7 @@ impl AppState {
             "find_next" | "find_prev" => {
                 self.emit("shell.find_action", json!({ "action": name }));
             }
-            "open_downloads" => self.wv_settings_section_open("downloads", None),
+            "open_downloads" => self.wv_downloads_open(),
             "open_history" | "open_history_today" => self.wv_settings_section_open("history", None),
             "page_back" | "page_forward" => {
                 if let Some(id) = self.active {
@@ -1708,7 +1708,11 @@ impl AppState {
                 move |event, url| {
                     #[cfg(target_os = "macos")]
                     if matches!(event, wry::PageLoadEvent::Started) {
-                        let _ = proxy.send_event(AppMessage::TabNavigated(id, url));
+                        if crate::pdf::is_pdf_url(&url) {
+                            let _ = proxy.send_event(AppMessage::OpenPdf(id, url));
+                        } else {
+                            let _ = proxy.send_event(AppMessage::TabNavigated(id, url));
+                        }
                     }
                     #[cfg(not(target_os = "macos"))]
                     let _ = url;
@@ -1718,12 +1722,7 @@ impl AppState {
                 }
             })
             .with_navigation_handler({
-                let proxy_pdf = self.proxy();
                 move |url| {
-                    if cfg!(target_os = "macos") && crate::pdf::is_pdf_url(&url) {
-                        let _ = proxy_pdf.send_event(AppMessage::OpenPdf(id, url));
-                        return false;
-                    }
                     #[cfg(not(target_os = "macos"))]
                     let _ = proxy_nav.send_event(AppMessage::TabNavigated(id, url.clone()));
                     !url.starts_with("view-source:")
@@ -1886,7 +1885,7 @@ fn commands_catalog() -> &'static [CommandSpec] {
         CommandSpec { verb: "reopen-tab", args: "", label: "reopen the last closed tab" },
         CommandSpec { verb: "pin-tab", args: "", label: "pin or unpin the current tab" },
         CommandSpec { verb: "bookmark", args: "", label: "bookmark the current page" },
-        CommandSpec { verb: "downloads", args: "", label: "show downloads" },
+        CommandSpec { verb: "downloads", args: "", label: "open Downloads folder" },
         CommandSpec { verb: "history", args: "", label: "show history" },
         CommandSpec { verb: "settings", args: "", label: "open settings" },
         CommandSpec { verb: "toggle-rail", args: "", label: "collapse or expand the tab rail" },
@@ -2325,7 +2324,10 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
                 }
             }
             Event::UserEvent(AppMessage::OpenPdf(id, url)) => {
-                shared.borrow_mut().wv_page_navigate(id, &url, false);
+                let mut s = shared.borrow_mut();
+                if s.live.get(&id).and_then(|live| live.webview.url().ok()).as_deref() == Some(&url) {
+                    s.wv_page_navigate(id, &url, false);
+                }
             }
             #[cfg(windows)]
             Event::UserEvent(AppMessage::DroppedPdf(id, url)) => {

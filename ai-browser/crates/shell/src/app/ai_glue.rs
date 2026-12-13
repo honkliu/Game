@@ -967,6 +967,7 @@ impl AppState {
     // ---- selection toolbar & overlay placement --------------------------
 
     pub(super) fn ai_on_probe(&mut self, tab: TabId, raw: &str) {
+        if self.annotation_route_probe(tab, raw) { return; }
         if let Some(url) = serde_json::from_str::<Value>(raw)
             .ok()
             .filter(|v| v.get("ai").and_then(Value::as_str) == Some("pdf"))

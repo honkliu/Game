@@ -63,6 +63,13 @@ fn paste_files(
 }
 
 impl AppState {
+    pub(super) fn wv_downloads_open(&mut self) {
+        let entry = json!({"path":self.download_dir(), "kind":"directory"});
+        if let Err(error) = self.wv_files_open(&json!({}), Some(&entry)) {
+            self.emit("shell.toast", json!({"text":error}));
+        }
+    }
+
     fn files_owner(&self) -> isize {
         #[cfg(windows)]
         {

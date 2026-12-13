@@ -29,7 +29,6 @@ pub(super) fn valid_section(section: &str) -> bool {
         "prompts",
         "instructions",
         "history",
-        "downloads",
         "chats",
         "help",
         "about",
