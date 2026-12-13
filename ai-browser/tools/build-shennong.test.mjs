@@ -35,6 +35,7 @@ test('prebuilt staging copies the complete runtime bundle and replaces stale out
       '--host','x86_64-pc-windows-msvc','--profile','debug','--destination',destination],{
       env:{...process.env,SHENNONG_EXECUTABLE:join(source,'shennong.exe')},encoding:'utf8',
     });
+
     assert.equal(result.status,0,result.stderr||String(result.error));
   };
   stage();
@@ -48,4 +49,24 @@ test('prebuilt staging copies the complete runtime bundle and replaces stale out
   stage();
   assert.equal(readFileSync(join(destination,'shennong.exe'),'utf8'),'updated executable');
   assert.equal(readFileSync(join(destination,'web','assets','preview.js'),'utf8'),'updated nested asset');
+});
+
+test('prebuilt Rust service stages without external web assets',t=>{
+  const root=mkdtempSync(join(tmpdir(),'river-rust-bundle-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const source=join(root,'source'),destination=join(root,'application','shennong');
+  mkdirSync(join(source,'web'),{recursive:true});
+  writeFileSync(join(source,'shennong_rs.exe'),'embedded executable');
+  writeFileSync(join(source,'web','unrelated.txt'),'incomplete web directory');
+  const run=executable=>spawnSync(process.execPath,[script,'--target','x86_64-pc-windows-msvc',
+    '--host','x86_64-pc-windows-msvc','--profile','debug','--destination',destination],{
+    env:{...process.env,SHENNONG_EXECUTABLE:join(source,executable)},encoding:'utf8',
+  });
+  const result=run('shennong_rs.exe');
+  assert.equal(result.status,0,result.stderr||String(result.error));
+  assert.equal(readFileSync(join(destination,'shennong.exe'),'utf8'),'embedded executable');
+  assert.ok(readdirSync(destination).includes('embedded-web.txt'));
+  assert.ok(!readdirSync(destination).includes('web'));
+  writeFileSync(join(source,'shennong.exe'),'C++ executable');
+  assert.notEqual(run('shennong.exe').status,0,'C++ bundles still require web assets');
 });

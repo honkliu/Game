@@ -29,7 +29,8 @@ Windows builds use Visual Studio CMake and vcpkg; macOS builds require CMake,
 `mimalloc`, `icu4c`, `snowball`, `cpp-httplib`, and `nlohmann-json` from Homebrew.
 Linux utility builds require a C++23 compiler (GCC 14 or newer), CMake, and the
 corresponding native development packages. `SHENNONG_EXECUTABLE` may point to a
-previously built matching executable with its `web` directory and runtime libraries.
+previously built matching executable and runtime libraries. C++ Shennong also
+requires its `web` directory; the Rust `shennong_rs` binary embeds its web UI.
 This overrides native compilation, not the bundled runtime location. All application packaging configuration is
 in `[package.metadata.packager]` in `crates/shell/Cargo.toml`; its version comes from
 the workspace package version. The project remains `ai-browser`; the installed

@@ -221,7 +221,16 @@ fn bundle_files(executable: &Path) -> Result<(PathBuf, Vec<PathBuf>), String> {
             files.push(PathBuf::from(name));
         }
     }
-    web_files(&root, Path::new("web"), &mut files)?;
+    let embedded_marker = root.join("embedded-web.txt");
+    let embedded = embedded_marker.is_file()
+        || executable.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+            name.eq_ignore_ascii_case("shennong_rs") || name.eq_ignore_ascii_case("shennong_rs.exe")
+        }) && !root.join("web").join("index.html").is_file();
+    if embedded {
+        if embedded_marker.is_file() { files.push(PathBuf::from("embedded-web.txt")); }
+    } else {
+        web_files(&root, Path::new("web"), &mut files)?;
+    }
     files.sort();
     files.dedup();
     Ok((root, files))
@@ -296,7 +305,7 @@ fn stage(executable: &Path, directory: &Path) -> Result<PathBuf, String> {
         return Ok(version.join(executable_name));
     }
     let staging = Staging(runtime.join(format!(".stage-{}-{}", std::process::id(), token()?)));
-    fs::create_dir_all(staging.0.join("web"))
+    fs::create_dir_all(&staging.0)
         .map_err(|error| format!("create Shennong runtime staging: {error}"))?;
     for relative in &files {
         let target = staging.0.join(relative);
@@ -916,5 +925,29 @@ pub(super) mod tests {
             .unwrap(),
             b"web-v2"
         );
+    }
+
+    #[test]
+    fn runtime_staging_supports_embedded_web_without_creating_an_empty_web_directory() {
+        let profile = std::env::temp_dir().join(format!(
+            "embedded-staging-{}-{}", std::process::id(), crate::control::now_ms()
+        ));
+        let _cleanup = Cleanup(profile.clone());
+        let source = profile.join("installed");
+        fs::create_dir_all(&source).unwrap();
+        let executable = source.join(if cfg!(windows) { "shennong_rs.exe" } else { "shennong_rs" });
+        fs::write(&executable, b"rust-service").unwrap();
+        let memory = directory(&profile.join("memory")).unwrap();
+        let staged = stage(&executable, &memory).unwrap();
+        assert_eq!(fs::read(&staged).unwrap(), b"rust-service");
+        assert!(!staged.parent().unwrap().join("web").exists());
+
+        let packaged = source.join(if cfg!(windows) { "shennong.exe" } else { "shennong" });
+        fs::write(&packaged, b"rust-service").unwrap();
+        assert!(stage(&packaged, &memory).is_err());
+        fs::write(source.join("embedded-web.txt"), b"embedded UI").unwrap();
+        let staged = stage(&packaged, &memory).unwrap();
+        assert!(staged.parent().unwrap().join("embedded-web.txt").is_file());
+        assert!(!staged.parent().unwrap().join("web").exists());
     }
 }

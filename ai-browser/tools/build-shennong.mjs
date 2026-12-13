@@ -55,7 +55,9 @@ if(!executable){
   executable=join(build,architecture,profile,name);
 }
 executable=resolve(executable);
-if(!existsSync(executable)||!existsSync(join(dirname(executable),'web','index.html')))
+const hasWeb=existsSync(join(dirname(executable),'web','index.html'));
+const embeddedWeb=!hasWeb&&/^shennong_rs(?:\.exe)?$/i.test(basename(executable));
+if(!existsSync(executable)||(!hasWeb&&!embeddedWeb))
   throw new Error('Shennong bundle must contain the executable and web/index.html.');
 
 function stage(directory){
@@ -64,10 +66,12 @@ function stage(directory){
   rmSync(directory,{recursive:true,force:true});
   mkdirSync(directory,{recursive:true});
   for(const entry of readdirSync(dirname(executable),{withFileTypes:true})){
+    if(embeddedWeb&&entry.name==='web')continue;
     if(entry.name!==basename(executable)&&entry.name!=='web'&&!/\.(dll|dylib)$|\.so(?:\.|$)/i.test(entry.name))continue;
     const source=join(dirname(executable),entry.name),output=join(directory,entry.name===basename(executable)?name:entry.name);
     if(resolve(source)!==resolve(output))cpSync(source,output,{recursive:true,dereference:true});
   }
+  if(embeddedWeb)writeFileSync(join(directory,'embedded-web.txt'),'Shennong serves its embedded web UI.\n');
   writeFileSync(join(directory,'target.txt'),`${target}\n`);
 }
 stage(destination);
