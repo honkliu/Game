@@ -1134,8 +1134,8 @@ impl AppState {
         let min_width = (24.0 * zoom).round().max(16.0) as i32;
         let max_width = (3000.0 * zoom).round().max(f64::from(min_width)) as i64;
         let inset_x = (11.0 * zoom).round() as i32;
-        let inset_y = (19.0 * zoom).round() as i32;
-        let text_top = (7.0 * zoom).round() as i32;
+        let inset_y = (20.0 * zoom).round() as i32;
+        let text_top = (8.0 * zoom).round() as i32;
         let height = if expand { min_height.min(area.h) } else { requested_height.map_or(h, |requested| {
             (requested.clamp(i64::from(min_height), 650) as i32).min((area.y + area.h - y).max(0))
         }) };

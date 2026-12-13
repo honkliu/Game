@@ -589,7 +589,10 @@ impl AppState {
             _ => 1.0,
         };
         if !factor.is_finite() || factor <= 0.0 { return; }
-            self.wv_page_zoom_set(id, factor);
+            if let Err(error) = self.wv_page_zoom_set(id, factor) {
+                self.note(format!("Page zoom: {error}"));
+                return;
+            }
             if let Some(t) = self.tabs.get_mut(id) {
                 t.zoom = factor;
             }
@@ -722,15 +725,17 @@ impl AppState {
             self.emit("tab.zoom_changed", json!({ "tab_id": id.0, "factor": factor }));
         }
 
-        fn wv_page_zoom_set(&self, id: TabId, factor: f64) {
+        fn wv_page_zoom_set(&self, id: TabId, factor: f64) -> Result<(), String> {
             self.annotation_unfit(id);
-            let Some(live) = self.live.get(&id) else { return };
+            let live = self.live.get(&id).ok_or("The page is not loaded")?;
             if self.is_viewer_tab(id) {
-                let _ = live.webview.zoom(1.0);
-                let _ = live.webview.evaluate_script(&format!("window.__pdfZoom && window.__pdfZoom({factor})"));
+                live.webview.zoom(1.0).map_err(|error| error.to_string())?;
+                live.webview.evaluate_script(&format!("window.__pdfZoom && window.__pdfZoom({factor})"))
+                    .map_err(|error| error.to_string())?;
             } else {
-                let _ = live.webview.zoom(factor);
+                live.webview.zoom(factor).map_err(|error| error.to_string())?;
             }
+            Ok(())
         }
 
     pub(super) fn wv_page_popup_open(&mut self, opener: TabId, url: &str) {
@@ -1796,6 +1801,14 @@ impl AppState {
                 if let Err(e) = wv.set_bounds(layout::rect(geom.x, geom.y, geom.w, geom.h)) {
                     self.note(format!("tab bounds: {e}"));
                 }
+                let viewer = crate::pdf::is_viewer_url(&initial);
+                let initial_zoom = if viewer { 1.0 } else { tab.zoom };
+                if let Err(error) = wv.zoom(initial_zoom) {
+                    self.note(format!("restore page zoom: {error}"));
+                    if !viewer {
+                        if let Some(page) = self.tabs.get_mut(id) { page.zoom = 1.0; }
+                    }
+                }
                 self.live.insert(id, LiveTab {
                     webview: wv, pdf, pending_scroll: (tab.scroll_y > 0.0).then_some(tab.scroll_y),
                     annotations: Default::default(),
@@ -2466,6 +2479,14 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
             }
             Event::UserEvent(AppMessage::PageLoaded(tab)) => {
                 let mut s = shared.borrow_mut();
+                #[cfg(target_os = "macos")]
+                if s.is_viewer_tab(tab) {
+                    if let Some(factor) = s.tabs.get(tab).map(|page| page.zoom) {
+                        if let Err(error) = s.wv_page_zoom_set(tab, factor) {
+                            s.note(format!("restore PDF zoom: {error}"));
+                        }
+                    }
+                }
                 #[cfg(windows)]
                 if let Some(live) = s.live.get(&tab) {
                     let proxy = s.proxy();
@@ -2488,7 +2509,7 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
                     responder.respond(wry::http::Response::builder().status(403).body(Vec::new()).unwrap());
                     return;
                 };
-                let cookies = if source.starts_with("http") { live.webview.cookies_for_url(&source) } else { Ok(Vec::new()) };
+                let cookies = if source.starts_with("http") { crate::pdf::browser_cookies_for_url(&live.webview, &source) } else { Ok(Vec::new()) };
                 match cookies {
                     Ok(cookies) => crate::pdf::serve_authenticated(req, responder, cookies, &live.pdf),
                     Err(_) => responder.respond(wry::http::Response::builder().status(503)

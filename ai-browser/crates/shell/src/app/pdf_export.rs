@@ -169,8 +169,8 @@ impl AppState {
                 return self.start_pdf_export(active);
             }
             let source = params["url"].as_str().ok_or("Missing PDF source")?.to_owned();
-            let cookies = self.live.get(&tab).ok_or("The page is not loaded")?.webview
-                .cookies_for_url(&source).map_err(|error| error.to_string())?;
+            let webview = &self.live.get(&tab).ok_or("The page is not loaded")?.webview;
+            let cookies = crate::pdf::browser_cookies_for_url(webview, &source).map_err(|error| error.to_string())?;
             let path = active.directory.join("part-01.pdf");
             let proxy = self.proxy();
             std::thread::Builder::new().name("remember-original-pdf".into()).spawn(move || {

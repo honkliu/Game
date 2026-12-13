@@ -58,11 +58,11 @@ process.exitCode = await run([['expanded comment paper aligns the editor at redu
     for (const clickX of [margin[0] + 30, Math.min(margin[0] + 200, pageMetrics.width - 30)]) {
       await page.mouse.click(clickX, 300);
       await editor.waitFor({state:'visible', timeout:5000});
-      const actual = await overlay.evaluate(() => ({x:screenX, y:screenY, dpr:devicePixelRatio}));
+      const actual = await overlay.evaluate(() => ({x:screenX, y:screenY + parseFloat(getComputedStyle(document.querySelector('textarea')).lineHeight) / 2, dpr:devicePixelRatio}));
       const dx = (actual.x - pageMetrics.x) * actual.dpr - clickX * pageMetrics.dpr;
       const dy = (actual.y - pageMetrics.y) * actual.dpr - 300 * pageMetrics.dpr;
       assert.ok(Math.abs(dx) < 4 && Math.abs(dy) < 4,
-        'editor must appear at the click: ' + JSON.stringify({clickX,pageMetrics,actual,dx,dy}));
+        'the input line must be centered at the click: ' + JSON.stringify({clickX,pageMetrics,actual,dx,dy}));
       await editor.press('Escape');
       await editor.waitFor({state:'detached'});
     }

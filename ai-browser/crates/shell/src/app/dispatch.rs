@@ -276,7 +276,7 @@ impl AppState {
                         .ok_or("Zoom must be a positive finite number.")?
                 };
                 if self.live.contains_key(&id) {
-                    self.wv_page_zoom_set(id, factor);
+                    self.wv_page_zoom_set(id, factor)?;
                 }
                 if let Some(t) = self.tabs.get_mut(id) {
                     t.zoom = factor;

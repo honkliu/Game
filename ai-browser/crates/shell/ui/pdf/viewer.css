@@ -7,7 +7,8 @@ body { min-height: 100vh; font: 14px system-ui, sans-serif; color: var(--fg); }
 #status { text-align: center; margin: 24px; }
 #status:empty { display: none; }
 .page { position: relative; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.08), 0 2px 8px rgba(0, 0, 0, .18); flex: none; overflow: hidden; }
-.page canvas { display: block; position: absolute; inset: 0; width: 100%; height: 100%; }
+.pdf-tile { position: absolute; overflow: hidden; }
+.pdf-tile canvas { display: block; width: 100%; height: 100%; }
 
 /* The text layer: invisible text over the canvas, so selecting and copying work. */
 .textLayer {

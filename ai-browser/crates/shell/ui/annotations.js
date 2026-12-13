@@ -2,6 +2,7 @@
   if (globalThis.__riverPaper) return;
   const MAX_Y = 700000;
   const MAX_NOTES = 200;
+  const TEXT_SIZE = 14, TEXT_LINE_HEIGHT = 1.35;
   let host, sheet, marks, margin, surface, resize;
   let pageZoom = 1, cover = 0, opacity = 100, rightEdge = null, dirtyPaper, rulerState;
   let visible = false, printing = false, frozenWidth, paperOverflow, drag, pendingEditor, selected, activeUrl;
@@ -57,7 +58,7 @@
     .mark { position:absolute; background:#ffd54b73; border-radius:2px; }
     .mark.underline { background:none; border-bottom:2px solid #c47911; }
     .note { position:absolute; padding:7px 10px 8px; border:1px solid #d5ba69; border-radius:4px;
-      background:#fff1b1; color:#272417; font:14px/1.35 system-ui,sans-serif; white-space:pre-wrap;
+      background:#fff1b1; color:#272417; font:${TEXT_SIZE}px/${TEXT_LINE_HEIGHT} system-ui,sans-serif; white-space:pre-wrap;
       overflow-wrap:anywhere; pointer-events:auto; cursor:default; touch-action:none; }
     .note.ink { background:none; border-color:transparent; padding:0; }
     .note.text { background:rgb(246 248 250 / 90%); border-color:transparent; border-radius:0; color:#242424; }
@@ -568,6 +569,7 @@
         topLayerSpacer = node('div', '');
         topLayerSpacer.style.cssText = 'position:absolute!important;left:0!important;top:0!important;visibility:hidden!important;pointer-events:none!important';
         html().append(topLayerSpacer);
+        scheduleLayout();
       }
       host.setAttribute('popover', 'manual');
       for (const [name, value] of [['position','fixed'],['inset','auto'],['left',-scrollX + 'px'],['top',-scrollY + 'px'],
@@ -947,7 +949,7 @@
     const w = clamp(Math.min(innerWidth - e.clientX, paperWidth() - x), 96, width);
     const left = Math.min(x, Math.max(scrollX, scrollX + innerWidth - w),
       rightEdge === null ? Infinity : Math.max(0, paperWidth() - w));
-    const note = fresh(left, e.clientY + scrollY, { w });
+    const note = fresh(left, e.clientY + scrollY - TEXT_SIZE * TEXT_LINE_HEIGHT / 2, { w });
     edit(note, false, undefined, undefined, e.clientX);
   }
 

@@ -10,6 +10,7 @@ const statusEl = document.getElementById('status');
 const source = new URLSearchParams(location.search).get('src') || '';
 const MARGIN = 0;
 const EAGER_TEXT_PAGES = 400;
+const TILE_PIXELS = 2048;
 
 let doc = null;
 let slots = [];
@@ -33,6 +34,7 @@ window.addEventListener('pagehide', () => {
   fetchController.abort();
   cancelRendering();
   if (observer) observer.disconnect();
+  if (tileObserver) tileObserver.disconnect();
   if (loadingTask) loadingTask.destroy();
 }, { once: true });
 
@@ -99,9 +101,21 @@ function layout() {
   buildText(generation);
 }
 
-let observer = null;
+let observer = null, tileObserver = null;
 function observe() {
   if (observer) observer.disconnect();
+  if (tileObserver) tileObserver.disconnect();
+  tileObserver = new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      const tile = entry.target._pdfTile;
+      if (entry.isIntersecting) drawTile(tile);
+      else {
+        tile.task?.cancel();
+        tile.canvas?.remove();
+        tile.canvas = null;
+      }
+    }
+  }, { rootMargin: '1500px' });
   observer = new IntersectionObserver((entries) => {
     for (const e of entries) {
       if (!e.isIntersecting) continue;
@@ -128,28 +142,47 @@ async function draw(slot, gen) {
   const viewport = page.getViewport({ scale: fit * zoom });
   slot.el.style.width = Math.floor(viewport.width) + 'px';
   slot.el.style.height = Math.floor(viewport.height) + 'px';
-  const ratio = Math.min(window.devicePixelRatio || 1, 2,
-    Math.sqrt(16000000 / Math.max(1, viewport.width * viewport.height)));
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  const size = TILE_PIXELS / ratio;
+  for (let y = 0; y < viewport.height; y += size) {
+    for (let x = 0; x < viewport.width; x += size) {
+      const width = Math.min(size, viewport.width - x), height = Math.min(size, viewport.height - y);
+      const el = document.createElement('div');
+      el.className = 'pdf-tile';
+      Object.assign(el.style, {left:`${x}px`, top:`${y}px`, width:`${width}px`, height:`${height}px`});
+      el._pdfTile = {el, page, viewport, ratio, x, y, width, height, gen, canvas:null, task:null};
+      slot.el.prepend(el);
+      tileObserver.observe(el);
+    }
+  }
+  await text(slot, gen);
+}
+
+async function drawTile(tile) {
+  if (tile.canvas || tile.gen !== generation) return;
+  const {el, page, viewport, ratio, x, y, width, height, gen} = tile;
   const canvas = document.createElement('canvas');
-  canvas.width = Math.floor(viewport.width * ratio);
-  canvas.height = Math.floor(viewport.height * ratio);
-  slot.el.prepend(canvas);
+  canvas.width = Math.ceil(width * ratio);
+  canvas.height = Math.ceil(height * ratio);
+  tile.canvas = canvas;
+  el.append(canvas);
   try {
     const task = page.render({
       canvas,
       canvasContext: canvas.getContext('2d'),
       viewport,
-      transform: ratio === 1 ? null : [ratio, 0, 0, ratio, 0, 0],
+      transform: [ratio, 0, 0, ratio, -x * ratio, -y * ratio],
     });
+    tile.task = task;
     renderTasks.add(task);
-    try { await task.promise; } finally { renderTasks.delete(task); }
+    try { await task.promise; } finally { renderTasks.delete(task); if (tile.task === task) tile.task = null; }
   } catch (e) {
     if (gen === generation && e.name !== 'RenderingCancelledException') {
-      slot.canvas = false;
-      statusEl.textContent = 'Page ' + slot.n + ' could not be rendered: ' + e.message;
+      canvas.remove();
+      if (tile.canvas === canvas) tile.canvas = null;
+      statusEl.textContent = 'A PDF section could not be rendered: ' + e.message;
     }
   }
-  await text(slot, gen);
 }
 
 function text(slot, gen) {

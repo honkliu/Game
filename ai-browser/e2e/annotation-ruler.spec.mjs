@@ -25,8 +25,10 @@ process.exitCode = await run([['ruler tracks the actual canvas at zoom and horiz
       const node = [...walk(root)].find(n => n.attributes?.includes('margin'));
       if (!node) return null;
       const box = (await cdp.send('DOM.getBoxModel', {nodeId:node.nodeId})).model.border;
-      const metrics = await page.evaluate(() => ({x:screenX, y:screenY, dpr:devicePixelRatio, scroll:scrollX, width:document.scrollingElement.scrollWidth}));
-      return {left:box[0], right:box[2], ...metrics};
+      const sheet = [...walk(root)].find(n => n.attributes?.includes('sheet'));
+      const sheetBox = (await cdp.send('DOM.getBoxModel', {nodeId:sheet.nodeId})).model.border;
+      const metrics = await page.evaluate(() => ({x:screenX, y:screenY, dpr:devicePixelRatio, scroll:scrollX}));
+      return {left:box[0], right:box[2], width:sheetBox[2] - sheetBox[0], ...metrics};
     };
     const wait = async check => {
       const until = Date.now() + 10000;
@@ -61,9 +63,18 @@ process.exitCode = await run([['ruler tracks the actual canvas at zoom and horiz
     await drag(split, -120);
     await wait(async p => p.left < beforeSplit.left - 100 && await aligned(split, p));
     const beforeEdge = await paper();
+    const sourceBefore = await page.evaluate(() => ({width:document.querySelector('main').getBoundingClientRect().width,
+      bodyWidth:document.body.getBoundingClientRect().width}));
     await drag(edge, -100);
     const shrunk = await wait(async p => p.width < beforeEdge.width - 80 && await aligned(edge, p));
-    await drag(edge, 60);
+    await page.waitForFunction(width => document.documentElement.scrollWidth <= Math.ceil(Math.max(1600, width)) + 2, shrunk.width);
+    assert.ok(shrunk.scroll < beforeEdge.scroll - 80, 'the page scrolls back as the paper shrinks at the rightmost position');
+    assert.deepEqual(await page.evaluate(() => ({width:document.querySelector('main').getBoundingClientRect().width,
+      bodyWidth:document.body.getBoundingClientRect().width})), sourceBefore, 'resizing must not reflow the webpage');
+    await edge.focus();
+    await app.shell.keyboard.press('ArrowRight');
+    await wait(async p => p.width > shrunk.width + 20);
+    await app.shell.keyboard.press('ArrowRight');
     const widened = await wait(async p => p.width > shrunk.width + 40 && await aligned(edge, p));
     await app.shell.locator('#btn-annotations').click();
     await ruler.waitFor({state:'hidden'});

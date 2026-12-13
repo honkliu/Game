@@ -171,6 +171,29 @@ fn cookie_header(cookies: &[wry::cookie::Cookie<'static>], path: &str) -> String
     matching.into_iter().map(|cookie| format!("{}={}", cookie.name(), cookie.value())).collect::<Vec<_>>().join("; ")
 }
 
+pub(crate) fn browser_cookies_for_url(webview: &wry::WebView, source: &str) -> wry::Result<Vec<wry::cookie::Cookie<'static>>> {
+    #[cfg(target_os = "macos")]
+    if let Ok(url) = url::Url::parse(source) {
+        if matches!(url.host(), Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_))) {
+            let host = url.host_str().unwrap_or_default();
+            let loopback = match url.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                _ => false,
+            };
+            return webview.cookies().map(|cookies| cookies.into_iter()
+                .filter(|cookie| ip_cookie_matches(cookie, host, url.scheme(), loopback)).collect());
+        }
+    }
+    webview.cookies_for_url(source)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn ip_cookie_matches(cookie: &wry::cookie::Cookie<'_>, host: &str, scheme: &str, loopback: bool) -> bool {
+    cookie.domain().is_some_and(|domain| domain.trim_start_matches('.').eq_ignore_ascii_case(host))
+        && (!cookie.secure().unwrap_or(false) || scheme == "https" || scheme == "http" && loopback)
+}
+
 pub(crate) fn fetch_authenticated(source: &str, cookies: &[wry::cookie::Cookie<'static>], cancelled: &AtomicBool) -> Result<Vec<u8>, String> {
     let started = Instant::now();
     let initial = url::Url::parse(source).map_err(|_| "invalid PDF address")?;
@@ -267,6 +290,40 @@ mod tests {
         let src = "https://x.org/a b/ü.pdf?x=1&y=2#page=4";
         assert_eq!(source_of(&viewer_url(src)).as_deref(), Some(src));
         assert_eq!(source_of("https://x.org/"), None);
+    }
+
+    #[test]
+    fn ip_cookie_matching_keeps_loopback_sessions_scoped() {
+        let session = wry::cookie::Cookie::build(("session", "secret"))
+            .domain("127.0.0.1").secure(true).build();
+        assert!(ip_cookie_matches(&session, "127.0.0.1", "http", true));
+        assert!(!ip_cookie_matches(&session, "127.0.0.2", "http", true));
+        assert!(!ip_cookie_matches(&session, "127.0.0.1", "http", false));
+        assert!(ip_cookie_matches(&session, "127.0.0.1", "https", false));
+        assert!(!ip_cookie_matches(&wry::cookie::Cookie::new("session", "secret"), "127.0.0.1", "https", true));
+    }
+
+    #[test]
+    fn loopback_session_opens_a_protected_pdf() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = [0; 4096];
+            let n = stream.read(&mut request).unwrap();
+            let request = String::from_utf8_lossy(&request[..n]);
+            assert!(request.lines().any(|line| line.eq_ignore_ascii_case("cookie: session=secret")));
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n%PDF-1.4 test!").unwrap();
+        });
+        let cookies = vec![wry::cookie::Cookie::build(("session", "secret"))
+            .domain("127.0.0.1").path("/").build()];
+        let matching: Vec<_> = cookies.into_iter()
+            .filter(|cookie| ip_cookie_matches(cookie, "127.0.0.1", "http", true)).collect();
+        let result = fetch_authenticated(&format!("http://{address}/part-01.pdf"), &matching, &AtomicBool::new(false));
+        assert_eq!(result.unwrap(), b"%PDF-1.4 test!");
+        server.join().unwrap();
     }
 
     #[test]

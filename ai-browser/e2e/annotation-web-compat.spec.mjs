@@ -3,8 +3,12 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { chromium, webkit } from 'playwright';
 
-const server = createServer((_req, res) => {
+const server = createServer((req, res) => {
   res.setHeader('content-type', 'text/html');
+  if (req.url === '/zoomed') {
+    res.end('<!doctype html><style>body{zoom:.8;margin:0}main{width:1500px;height:1200px}</style><main>Wide article</main>');
+    return;
+  }
   res.end(`<!doctype html><body>
     <p id="duplicate">same phrase and same phrase</p><div id="component"></div>
     <script>component.attachShadow({mode:'open'}).innerHTML='<p id="inner">Shadow component text</p>'</script>
@@ -79,6 +83,69 @@ try {
   await page.evaluate(() => document.querySelector('dialog').close());
   await page.waitForFunction(() => !document.querySelector('dialog > [popover]'));
   assert.equal(await draw(), first + 1, 'ink still works after closing the dialog');
+  await page.goto(`http://127.0.0.1:${server.address().port}/zoomed`);
+  await inject();
+  await page.evaluate(() => {
+    __riverPaper('show', location.href, [], 0, true, null, true, [.5, 100, false, null], 1);
+    scrollTo(200, 0);
+  });
+  await page.waitForFunction(() => scrollX > 0);
+  const geometry = await page.evaluate(() => {
+    const ruler = __riverPaper('poll', location.href, [], 0, true, null, true, null, 1).ruler;
+    const rect = paper.querySelector('.margin').getBoundingClientRect();
+    return {ruler, left:rect.left, right:rect.right};
+  });
+  assert.ok(Math.abs(geometry.ruler.split - geometry.ruler.scroll - geometry.left) < 1);
+  assert.ok(Math.abs(geometry.ruler.edge - geometry.ruler.scroll - geometry.right) < 1);
+  await page.evaluate(() => scrollTo(10000, 0));
+  await page.waitForFunction(() => scrollX > 200);
+  const edgeMove = await page.evaluate(() => {
+    const sheet = paper.querySelector('.sheet');
+    const before = {scroll:scrollX, width:parseFloat(sheet.style.width), extent:document.documentElement.scrollWidth,
+      source:document.querySelector('main').getBoundingClientRect().width};
+    __riverPaperRuler('edge', parseFloat(sheet.style.width) - 100, true, 0);
+    return {before, scroll:scrollX, width:parseFloat(sheet.style.width), extent:document.documentElement.scrollWidth,
+      source:document.querySelector('main').getBoundingClientRect().width};
+  });
+  assert.ok(edgeMove.width < edgeMove.before.width - 90);
+  assert.ok(edgeMove.extent < edgeMove.before.extent - 90, 'scroll range shrinks with the paper');
+  assert.equal(edgeMove.source, edgeMove.before.source, 'the webpage width is unchanged');
+  const measured = await page.evaluate(note => {
+    __riverPaper('show', location.href, [note], 0, true, null, true, null, 1);
+    const sheet = paper.querySelector('.sheet');
+    const expected = Math.ceil(Math.max(document.documentElement.clientWidth, document.body.scrollWidth, parseFloat(sheet.style.width)));
+    const result = __riverPaper('measure', location.href, [note], 0, true, null, true, null, 1);
+    __riverPaper('restore', location.href, [note], 0, true, null, true, null, 1);
+    return {expected, width:result.width};
+  }, saved[0]);
+  assert.equal(measured.width, measured.expected, 'PDF width uses the actual page and paper');
+  await page.evaluate(() => __riverPaper('fit', location.href, [], 0, true, null, true, null, 1));
+  await page.evaluate(() => __riverPaperUnfit());
+  await page.evaluate(() => {
+    const dialog = document.createElement('dialog');
+    dialog.textContent = 'Dialog';
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  await page.waitForFunction(() => document.querySelector('dialog > [popover]'));
+  await page.waitForFunction(() => document.documentElement.scrollWidth >= parseFloat(paper.querySelector('.sheet').style.width));
+  await page.evaluate(() => scrollTo(10000, 0));
+  await page.waitForFunction(() => scrollX > 200);
+  const modalEdge = await page.evaluate(() => {
+    const sheet = paper.querySelector('.sheet');
+    const before = {width:parseFloat(sheet.style.width), extent:document.documentElement.scrollWidth};
+    __riverPaperRuler('edge', parseFloat(sheet.style.width) - 80, true, 0);
+    return {before, width:parseFloat(sheet.style.width), extent:document.documentElement.scrollWidth};
+  });
+  assert.ok(modalEdge.width < modalEdge.before.width - 70);
+  assert.ok(modalEdge.extent < modalEdge.before.extent - 70, 'scroll range shrinks over a modal: ' + JSON.stringify(modalEdge));
+  await page.evaluate(() => { document.querySelector('dialog').close(); scrollTo(200, 0); });
+  await page.waitForFunction(() => !document.querySelector('dialog > [popover]'));
+  await page.evaluate(() => __riverPaper('control', location.href, [], 0, true, ['text', {}], true, null, 1));
+  await page.mouse.click(250, 300);
+  const edit = await page.evaluate(() => __riverPaper('poll', location.href, [], 0, true, null, true, null, 1).edit);
+  assert.equal(edit.left, 250);
+  assert.ok(Math.abs(edit.top + 14 * 1.35 / 2 - 300) < 0.01);
   console.log('PASS annotation compatibility');
 } finally {
   await browser.close();

@@ -101,7 +101,7 @@ process.exitCode = await run([['text annotations behave like freeform note conta
     const textOrigin = await overlay.evaluate(() => {
       const input = document.querySelector('textarea'), form = document.querySelector('form');
       const a = input.getBoundingClientRect(), style = getComputedStyle(input), f = getComputedStyle(form);
-      return [screenX + a.left + parseFloat(style.paddingLeft), screenY + a.top + parseFloat(style.paddingTop),
+      return [screenX + a.left + parseFloat(style.paddingLeft), screenY + a.top + parseFloat(style.paddingTop) + parseFloat(style.lineHeight) / 2,
         f.backgroundColor];
     });
     assert.ok(Math.abs(textOrigin[0] - pageX - 150) <= 2 && Math.abs(textOrigin[1] - pageY - 160) <= 2,
@@ -166,7 +166,7 @@ process.exitCode = await run([['text annotations behave like freeform note conta
     if (await editor.count()) await editor.press('Escape');
     await editor.waitFor({state:'detached'});
     const finished = await noteBounds('X');
-    assert.ok(Math.abs(finished[0] + 11 - 150) <= 2 && Math.abs(finished[1] + 8 - 160) <= 2,
+    assert.ok(Math.abs(finished[0] + 11 - 150) <= 2 && Math.abs(finished[1] + 8 + 14 * 1.35 / 2 - 160) <= 2,
       'finishing must not move the text away from its original caret');
     await toggle.click();
     await ribbon.waitFor({state:'hidden'});
@@ -314,7 +314,7 @@ process.exitCode = await run([['text annotations behave like freeform note conta
     await editor.press('Escape');
     await editor.waitFor({state:'detached'});
     const zoomed = await noteBounds('Zoomed');
-    assert.ok(Math.abs(zoomed[0] + 11 - 200) < 2 && Math.abs(zoomed[1] + 8 - 400) < 2,
+    assert.ok(Math.abs(zoomed[0] + 11 - 200) < 2 && Math.abs(zoomed[1] + 8 + 14 * 1.35 / 2 - 400) < 2,
       'text stays at the clicked position when the page is zoomed');
     await page.mouse.click(zoomed[0] + 15, zoomed[1] + 12);
     await editor.waitFor({state:'visible'});
