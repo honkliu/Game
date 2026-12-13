@@ -222,12 +222,18 @@ fn bundle_files(executable: &Path) -> Result<(PathBuf, Vec<PathBuf>), String> {
         }
     }
     let embedded_marker = root.join("embedded-web.txt");
-    let embedded = embedded_marker.is_file()
+    let has_marker = match fs::symlink_metadata(&embedded_marker) {
+        Ok(metadata) if metadata.file_type().is_file() => true,
+        Ok(_) => return Err("Shennong embedded UI marker must be a regular file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("read Shennong embedded UI marker: {error}")),
+    };
+    let embedded = has_marker
         || executable.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
             name.eq_ignore_ascii_case("shennong_rs") || name.eq_ignore_ascii_case("shennong_rs.exe")
         }) && !root.join("web").join("index.html").is_file();
     if embedded {
-        if embedded_marker.is_file() { files.push(PathBuf::from("embedded-web.txt")); }
+        if has_marker { files.push(PathBuf::from("embedded-web.txt")); }
     } else {
         web_files(&root, Path::new("web"), &mut files)?;
     }
@@ -949,5 +955,22 @@ pub(super) mod tests {
         let staged = stage(&packaged, &memory).unwrap();
         assert!(staged.parent().unwrap().join("embedded-web.txt").is_file());
         assert!(!staged.parent().unwrap().join("web").exists());
+    }
+
+    #[cfg(shennong_bundled)]
+    #[test]
+    fn managed_service_serves_its_web_ui() {
+        let profile = std::env::temp_dir().join(format!(
+            "managed-ui-{}-{}", std::process::id(), crate::control::now_ms()
+        ));
+        let _cleanup = Cleanup(profile.clone());
+        let memory = directory(&profile.join("memory")).unwrap();
+        let service = Service::connect(&memory).unwrap();
+        let mut url = url::Url::parse(service.url()).unwrap();
+        url.set_path("/ui/");
+        let response = ureq::get(url.as_str())
+            .set("Authorization", &format!("Bearer {}", service.token))
+            .call().unwrap();
+        assert!(response.into_string().unwrap().contains("<html"));
     }
 }

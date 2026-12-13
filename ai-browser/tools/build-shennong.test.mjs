@@ -69,4 +69,11 @@ test('prebuilt Rust service stages without external web assets',t=>{
   assert.ok(!readdirSync(destination).includes('web'));
   writeFileSync(join(source,'shennong.exe'),'C++ executable');
   assert.notEqual(run('shennong.exe').status,0,'C++ bundles still require web assets');
+  const inPlace=spawnSync(process.execPath,[script,'--target','x86_64-pc-windows-msvc',
+    '--host','x86_64-pc-windows-msvc','--profile','debug','--destination',source],{
+    env:{...process.env,SHENNONG_EXECUTABLE:join(source,'shennong_rs.exe')},encoding:'utf8',
+  });
+  assert.notEqual(inPlace.status,0);
+  assert.equal(readFileSync(join(source,'shennong.exe'),'utf8'),'C++ executable');
+  assert.equal(readFileSync(join(source,'shennong_rs.exe'),'utf8'),'embedded executable');
 });

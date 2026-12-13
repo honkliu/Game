@@ -31,6 +31,9 @@ Linux utility builds require a C++23 compiler (GCC 14 or newer), CMake, and the
 corresponding native development packages. `SHENNONG_EXECUTABLE` may point to a
 previously built matching executable and runtime libraries. C++ Shennong also
 requires its `web` directory; the Rust `shennong_rs` binary embeds its web UI.
+For example, after building MoonShot's Rust service with Cargo, set
+`SHENNONG_EXECUTABLE` to its `shennong_rs` executable; no web assets need to be
+copied manually.
 This overrides native compilation, not the bundled runtime location. All application packaging configuration is
 in `[package.metadata.packager]` in `crates/shell/Cargo.toml`; its version comes from
 the workspace package version. The project remains `ai-browser`; the installed

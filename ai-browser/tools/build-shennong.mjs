@@ -61,7 +61,10 @@ if(!existsSync(executable)||(!hasWeb&&!embeddedWeb))
   throw new Error('Shennong bundle must contain the executable and web/index.html.');
 
 function stage(directory){
-  if(resolve(dirname(executable))===resolve(directory))return;
+  if(resolve(dirname(executable))===resolve(directory)){
+    if(embeddedWeb)throw new Error('Rust Shennong executable must be outside the River staging directory.');
+    return;
+  }
   if(basename(directory)!=='shennong')throw new Error('Refusing to replace a non-Shennong staging directory.');
   rmSync(directory,{recursive:true,force:true});
   mkdirSync(directory,{recursive:true});
