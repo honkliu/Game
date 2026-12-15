@@ -627,8 +627,9 @@ import { bridge } from './sidebar/mcp.js';
       el.omnibox.blur();
       return;
     }
-    if (state.omnibox.rows.length &&
-        (state.omnibox.explicitSelection || el.omnibox.value === omniTyped)) {
+    const selected = state.omnibox.rows[state.omnibox.selected];
+    if (selected && (state.omnibox.explicitSelection ||
+        (el.omnibox.value === omniTyped && selected.kind !== 'history'))) {
       activateRow();
       return;
     }

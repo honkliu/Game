@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 ai-platform-contract = { path = "../contract" }
+base64 = "0.22"
 getrandom = "0.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

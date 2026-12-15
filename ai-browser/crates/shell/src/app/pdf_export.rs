@@ -140,10 +140,6 @@ impl AppState {
         params: Value, original: bool)
     {
         let result = (|| {
-            let config = ai_utility::agent::store::Store::new(&self.data_dir).load_config()?;
-            if config.memory_mcp.is_some() {
-                return Err("PDF attachments are unavailable for external memory services".into());
-            }
             if self.pdf_export.is_some() {
                 return Err("A PDF capture is already running".into());
             }

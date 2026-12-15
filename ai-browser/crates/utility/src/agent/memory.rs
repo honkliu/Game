@@ -182,7 +182,7 @@ impl Memory {
         args: &Value,
     ) -> Result<Value, String> {
         let fields: &[&str] = match name {
-            "memory_put" => &["key", "value", "index"],
+            "memory_put" => &["key", "value", "index", "attachment_id", "attachments"],
             "memory_get" => &["key", "revision"],
             "memory_search" => &["query", "filter", "limit", "offset"],
             "memory_read" => &["locator"],
@@ -393,24 +393,8 @@ fn summarize_page(
     (!summary.is_empty() && reply.tool_calls.is_empty()).then(|| summary.chars().take(2_000).collect())
 }
 
-struct PagePdfs {
-    directory: PathBuf,
-    files: Vec<PathBuf>,
-    committed: bool,
-}
-
-impl Drop for PagePdfs {
-    fn drop(&mut self) {
-        if !self.committed {
-            for file in &self.files {
-                let _ = std::fs::remove_file(file);
-            }
-            let _ = std::fs::remove_dir(&self.directory);
-        }
-    }
-}
-
-fn store_page_pdfs(profile: &Path, memory: &Path, id: &str, capture: &Value) -> Result<PagePdfs, String> {
+/// Reads the staged PDF parts; Shennong stores them as attachments during memory_put.
+fn read_page_pdfs(profile: &Path, capture: &Value) -> Result<Vec<Vec<u8>>, String> {
     const LIMIT: usize = 64 * 1024 * 1024;
     let staging = capture["directory"].as_str().filter(|name| {
         name.strip_prefix("remember-pdf-").is_some_and(|suffix|
@@ -423,23 +407,10 @@ fn store_page_pdfs(profile: &Path, memory: &Path, id: &str, capture: &Value) -> 
     if staging.canonicalize().map_err(fs_error)? != staging {
         return Err("Invalid PDF capture directory".into());
     }
-    std::fs::create_dir_all(memory).map_err(fs_error)?;
-    let root = memory.canonicalize().map_err(fs_error)?.join("attachments");
-    match std::fs::create_dir(&root) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(fs_error(error)),
-    }
-    if root.canonicalize().map_err(fs_error)? != root {
-        return Err("Invalid memory PDF directory".into());
-    }
-    let directory = root.join(id);
-    std::fs::create_dir(&directory).map_err(fs_error)?;
-    let mut saved = PagePdfs { directory, files: Vec::new(), committed: false };
+    let mut files = Vec::new();
     let mut remaining = LIMIT;
     for part in 1..=parts {
-        let name = format!("part-{part:02}.pdf");
-        let source = staging.join(&name);
+        let source = staging.join(format!("part-{part:02}.pdf"));
         if source.canonicalize().map_err(fs_error)? != source || !source.is_file() {
             return Err("Invalid PDF capture file".into());
         }
@@ -450,13 +421,9 @@ fn store_page_pdfs(profile: &Path, memory: &Path, id: &str, capture: &Value) -> 
             return Err("Invalid or oversized PDF capture".into());
         }
         remaining -= bytes.len();
-        let file = saved.directory.join(name);
-        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&file).map_err(fs_error)?;
-        saved.files.push(file);
-        std::io::Write::write_all(&mut output, &bytes).map_err(fs_error)?;
-        output.sync_all().map_err(fs_error)?;
+        files.push(bytes);
     }
-    Ok(saved)
+    Ok(files)
 }
 
 pub(crate) fn remember_page(
@@ -483,43 +450,41 @@ pub(crate) fn remember_page(
     let saved_at = now_ms();
     let agent_config = store.load_config()?;
     let mut pdf_error = params["pdf_error"].as_str().map(str::to_owned);
-    let mut pdfs = None;
+    let mut pdfs = Vec::new();
     if !params["pdf_capture"].is_null() {
-        let result = if agent_config.memory_mcp.is_some() {
-            Err("PDF attachments are unavailable for external memory services".into())
-        } else {
-            let memory = store.dir.join(agent_config.memory_directory.as_deref().unwrap_or(Path::new("memory")));
-            store_page_pdfs(&store.dir, &memory, &id, &params["pdf_capture"])
-        };
-        match result {
-            Ok(saved) => pdfs = Some(saved),
+        match read_page_pdfs(&store.dir, &params["pdf_capture"]) {
+            Ok(files) => pdfs = files,
             Err(error) => pdf_error = Some(error),
         }
     }
-    if content.is_empty() && pdfs.is_none() {
+    if content.is_empty() && pdfs.is_empty() {
         return Err(match pdf_error {
             Some(error) => format!("No readable page text; PDF could not be saved: {error}"),
             None => "There is no readable page content to save".into(),
         });
     }
     let summary = (!content.is_empty()).then(|| summarize_page(config, catalog, &parsed, &title, &content, truncated)).flatten();
-    let mut value = json!({"kind":"saved_page","url":url,"title":title,"text":content,
+    let value = json!({"kind":"saved_page","url":url,"title":title,"text":content,
         "summary":summary,"truncated":truncated,"saved_at":saved_at});
-    let parts = pdfs.as_ref().map_or(0, |saved| saved.files.len());
-    if parts != 0 {
-        value["pdf"] = json!((1..=parts).map(|part| {
-            let label = if parts == 1 { "Open PDF".into() } else { format!("Open PDF part {part}") };
-            format!("[{label}](/v1/memory/attachments/{id}/part-{part:02}.pdf)")
-        }).collect::<Vec<_>>());
-    }
-    let saved = store.memory_tool_with_config(&agent_config, "memory_put", &json!({
+    let parts = pdfs.len();
+    let mut request = json!({
         "key":format!("page:{id}"),
         "value":value,
         "index":["url","title","text","summary"]
-    }))?;
-    if let Some(pdfs) = &mut pdfs {
-        pdfs.committed = true;
+    });
+    if parts != 0 {
+        use base64::Engine as _;
+        request["value"]["pdf"] = json!((1..=parts).map(|part| {
+            let label = if parts == 1 { "Open PDF".into() } else { format!("Open PDF part {part}") };
+            format!("[{label}](/v1/memory/attachments/{id}/part-{part:02}.pdf)")
+        }).collect::<Vec<_>>());
+        request["attachment_id"] = json!(id);
+        request["attachments"] = json!(pdfs.iter().enumerate().map(|(index, bytes)| json!({
+            "name":format!("part-{:02}.pdf", index + 1),
+            "data":base64::engine::general_purpose::STANDARD.encode(bytes)
+        })).collect::<Vec<_>>());
     }
+    let saved = store.memory_tool_with_config(&agent_config, "memory_put", &request)?;
     Ok(json!({"source":saved["source"],"truncated":truncated,"summarized":summary.is_some(),
         "has_text":!content.is_empty(),"pdf_parts":parts,"pdf_error":pdf_error}))
 }

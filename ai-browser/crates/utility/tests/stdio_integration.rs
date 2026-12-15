@@ -433,7 +433,32 @@ fn remember_page_keeps_searchable_text_if_the_pdf_capture_is_incomplete() {
         assert_eq!(hits[0]["value"]["url"], URL);
         assert!(hits[0]["value"].get("pdf").is_none());
     }
-    assert_eq!(std::fs::read_dir(shell.profile.join("memory").join("attachments")).unwrap().count(), 0);
+    assert!(!shell.profile.join("memory").join("attachments").exists());
+    shell.shutdown();
+}
+
+#[test]
+#[cfg(shennong_bundled)]
+fn remember_page_uploads_the_pdf_through_memory_put() {
+    let mut shell = Shell::start(None, "remember-pdf");
+    let stage = "remember-pdf-abcdefghijklmn0123456789";
+    let staged = shell.profile.join(stage);
+    std::fs::create_dir(&staged).unwrap();
+    let pdf = b"%PDF-1.4\nsaved page\n%%EOF\n";
+    std::fs::write(staged.join("part-01.pdf"), pdf).unwrap();
+    let id = shell.request(Method::AgentControl, &json!({
+        "op":"remember_page", "url":URL, "title":"PDF page", "text":"",
+        "pdf_capture":{"directory":stage,"parts":1},
+    }));
+    let (ResponsePayload::Ok(saved), _) = shell.response_to(id) else {
+        panic!("PDF page save failed");
+    };
+    assert_eq!(saved["pdf_parts"], 1);
+    let store = ai_utility::agent::store::Store::new(&shell.profile);
+    let record = store.memory_tool("memory_read", &json!({"locator":saved["source"]["locator"]})).unwrap();
+    let link = record["value"]["pdf"][0].as_str().unwrap();
+    let path = link.split_once("](/v1/memory/").unwrap().1.trim_end_matches(')');
+    assert_eq!(std::fs::read(shell.profile.join("memory").join(path)).unwrap(), pdf);
     shell.shutdown();
 }
 

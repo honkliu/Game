@@ -44,6 +44,7 @@ name = "ai-utility"
 version = "0.1.0"
 dependencies = [
  "ai-platform-contract",
+ "base64 0.22.1",
  "getrandom 0.3.4",
  "httparse",
  "keyring",

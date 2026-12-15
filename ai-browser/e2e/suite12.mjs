@@ -174,6 +174,9 @@ try {
       await input.press('Backspace');
       await sleep(150);
       assert.equal(await input.inputValue(), prefix, 'deletion does not immediately reinsert the suggestion');
+      await input.press('Enter');
+      await waitFor(() => current.url() === prefix);
+      await input.focus();
       await input.fill('');
       await input.pressSequentially(prefix, { delay: 2 });
       await app.shell.waitForFunction(expected => document.querySelector('#omnibox').value === expected, completion);
