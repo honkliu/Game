@@ -10,6 +10,7 @@ export interface BrowserSettings {
   compact_tab_rows: boolean;
   density: string;
   search_template: string;
+  room_server: string;
   clear_history_on_exit: boolean;
   clear_cookies_on_exit: boolean;
   clear_cache_on_exit: boolean;

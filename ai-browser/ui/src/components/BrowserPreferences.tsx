@@ -20,7 +20,7 @@ export function BrowserPreferences({ settings }: { settings: BrowserSettings }) 
   const check = (key: keyof BrowserSettings, label: string) => <label class="ag-check">
     <input id={key} type="checkbox" checked={!!draft[key]} onChange={event => void save(key, event.currentTarget.checked)} />{label}
   </label>;
-  const text = (key: 'search_template' | 'download_dir', label: string) => <label class="ag-field">{label}
+  const text = (key: 'search_template' | 'download_dir' | 'room_server', label: string) => <label class="ag-field">{label}
     <input id={key} type="text" value={draft[key]} onInput={event => setDraft(current => ({ ...current, [key]: event.currentTarget.value }))}
       onChange={event => void save(key, event.currentTarget.value)} />
   </label>;
@@ -44,6 +44,9 @@ export function BrowserPreferences({ settings }: { settings: BrowserSettings }) 
     <section class="ag-card"><h2>Search and address bar</h2>
       {text('search_template', 'Search URL template (%s is replaced with your search)')}
       {check('always_show_full_url', 'Always show full URL')}
+    </section>
+    <section class="ag-card"><h2>Room calls</h2>
+      {text('room_server', 'Room server (signaling for 📹 room calls from the toolbar room box; empty restores the default)')}
     </section>
     <section class="ag-card"><h2>Privacy and storage</h2>
       {check('clear_history_on_exit', 'Clear history on exit')}

@@ -1,0 +1,279 @@
+:root {
+	color-scheme: light;
+	font-family: Roboto, Arial, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+	color: #1f1f1f;
+	background: #fff;
+	--accent: #1a73e8;
+	--content-width: 760px;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input, select { font: inherit; }
+button { border: 0; cursor: pointer; }
+main { min-height: 100vh; }
+
+header {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 26px;
+	width: 100%;
+	padding: 32px 24px 18vh;
+	transition: padding .18s ease, gap .18s ease;
+}
+
+.brand {
+	color: #1f1f1f;
+	font-size: clamp(42px, 7vw, 70px);
+	font-family: Roboto, Arial, "Microsoft YaHei", sans-serif;
+	font-weight: 500;
+	letter-spacing: -4px;
+	line-height: 1;
+	text-decoration: none;
+}
+
+.brand::first-letter { color: var(--accent); }
+
+form {
+	display: flex;
+	align-items: center;
+	width: min(100%, 680px);
+	height: 54px;
+	border: 1px solid #dfe1e5;
+	border-radius: 28px;
+	background: #fff;
+	box-shadow: 0 1px 6px rgba(32, 33, 36, .16);
+	overflow: hidden;
+	transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+form:hover,
+form:focus-within {
+	border-color: transparent;
+	box-shadow: 0 2px 10px rgba(32, 33, 36, .22);
+}
+
+.search-icon {
+	flex: 0 0 20px;
+	width: 20px;
+	height: 20px;
+	margin-left: 19px;
+	fill: none;
+	stroke: #9aa0a6;
+	stroke-linecap: round;
+	stroke-width: 1.8;
+}
+
+input {
+	flex: 1;
+	min-width: 80px;
+	height: 100%;
+	padding: 0 13px;
+	border: 0;
+	outline: 0;
+	background: transparent;
+	color: #1f1f1f;
+	font-family: Roboto, Arial, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+	font-size: 16px;
+}
+
+input::placeholder { color: #80868b; }
+input::-webkit-search-cancel-button { cursor: pointer; }
+
+select {
+	height: 32px;
+	margin-right: 10px;
+	padding: 0 27px 0 12px;
+	border: 0;
+	border-left: 1px solid #e8eaed;
+	outline: 0;
+	background-color: #fff;
+	color: #3c4043;
+	font-family: Roboto, Arial, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+	font-size: 14px;
+	font-weight: 400;
+	cursor: pointer;
+}
+
+select:hover { color: var(--accent); }
+select:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+
+.searched header {
+	flex: 0 0 auto;
+	flex-direction: row;
+	justify-content: flex-start;
+	gap: 24px;
+	max-width: 1020px;
+	margin: 0 auto;
+	padding: 18px 24px 12px;
+}
+
+.searched .brand {
+	flex: 0 0 auto;
+	font-size: 30px;
+	letter-spacing: -2px;
+}
+
+.searched form { width: min(100%, var(--content-width)); height: 46px; }
+
+#status,
+#results {
+	width: min(calc(100% - 48px), var(--content-width));
+	margin-right: auto;
+	margin-left: auto;
+}
+
+#status {
+	min-height: 33px;
+	padding: 5px 0 10px;
+	color: #70757a;
+	font-size: 13px;
+}
+
+#status:empty {
+	min-height: 0;
+	padding: 0;
+}
+
+#results {
+	padding: 8px 0 40px;
+}
+
+.searched #results { flex: 1; }
+
+.result {
+	display: block;
+	width: 100%;
+	min-width: 0;
+	margin: 0 0 26px;
+	padding: 0;
+	background: transparent;
+	color: inherit;
+	text-align: left;
+}
+
+.result:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 5px;
+	border-radius: 2px;
+}
+
+.result-title {
+	display: block;
+	width: 100%;
+	overflow: hidden;
+	margin: 0;
+	color: #1a0dab;
+	font-family: Roboto, Arial, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+	font-size: 20px;
+	font-weight: 400;
+	line-height: 1.3;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	background: transparent;
+	text-align: left;
+}
+
+.result:hover .result-title { text-decoration: underline; }
+
+.result-meta {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	min-width: 0;
+	margin-top: 5px;
+	font-size: 13px;
+	line-height: 1.3;
+}
+
+.result-path {
+	display: block;
+	min-width: 0;
+	overflow: hidden;
+	color: #202124;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.wiki-page-id,
+.wiki-url {
+	flex: 0 0 auto;
+	padding: 0;
+	background: transparent;
+	color: #202124;
+	font-size: 13px;
+	text-decoration: none;
+}
+
+.wiki-page-id:hover,
+.wiki-url:hover { color: var(--accent); text-decoration: underline; }
+
+.result-preview:focus-visible,
+.wiki-url:focus-visible { border-radius: 2px; outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.result-score {
+	flex: 0 0 auto;
+	color: #5f6368;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+.message { margin: 14px; color: #70757a; }
+.error { color: #b3261e !important; }
+
+.with-preview header {
+	flex-direction: column;
+	align-items: stretch;
+	gap: 10px;
+	padding: 16px 20px 10px;
+}
+
+.with-preview header .brand { padding-left: 4px; }
+.with-preview header form { width: 100%; }
+.with-preview #status,
+.with-preview #results { width: calc(100% - 32px); }
+
+@container results-pane (max-width: 480px) {
+	.result {
+		margin-bottom: 22px;
+		padding: 0;
+	}
+
+	.result-title {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		font-size: 20px;
+		white-space: normal;
+	}
+
+	.result-meta {
+		gap: 8px;
+	}
+
+	.result-score {
+		font-size: 12px;
+	}
+}
+
+@media (max-width: 800px) {
+	header { padding-right: 18px; padding-left: 18px; }
+	.brand { font-size: 48px; }
+	.searched header { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px 16px 8px; }
+	.searched .brand { padding-left: 6px; }
+	.searched form { width: 100%; }
+	#status, #results { width: calc(100% - 24px); }
+	.result { padding: 0; }
+}
+
+@media (max-width: 430px) {
+	header { padding-bottom: 15vh; }
+	form { height: 50px; }
+	.search-icon { margin-left: 16px; }
+	input { padding-right: 8px; font-size: 16px; }
+	select { margin-right: 6px; padding-right: 20px; padding-left: 8px; }
+	.result-title { font-size: 18px; }
+}

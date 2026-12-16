@@ -255,6 +255,22 @@ kbd {
 .star[aria-pressed="true"] path { fill: var(--warning); }
 
 .header-right { display: flex; align-items: center; gap: 0; }
+.room-join { display: flex; align-items: center; gap: 4px; margin: 0 6px; flex: none; }
+.room-input {
+  width: 64px; height: 26px; min-width: 0; padding: 0 6px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  background: var(--bg-surface); color: var(--fg-primary);
+  font: var(--text-base); font-family: var(--font-mono);
+}
+.room-input.room-token { width: 48px; }
+.room-input:focus { outline: none; border-color: var(--accent); }
+.room-join-btn {
+  height: 26px; padding: 0 10px; border-radius: var(--radius-sm);
+  background: var(--accent); color: var(--fg-on-accent); font: var(--text-sm-strong);
+}
+.room-join-btn:hover:not(:disabled) { background: var(--accent-hover); }
+.room-join-btn:disabled { opacity: 0.5; }
+@media (max-width: 900px) { .room-input { width: 52px; } .room-input.room-token { width: 40px; } }
 
 .find-input {
   margin-inline-start: auto;

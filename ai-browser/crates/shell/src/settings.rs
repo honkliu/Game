@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SEARCH_TEMPLATE: &str = "http://talko.eastasia.cloudapp.azure.com:3010/ui/?q=%s";
+/// Signalling server for room calls (the KanKan API's anonymous `/hub/room`).
+pub const DEFAULT_ROOM_SERVER: &str = "https://talko.eastasia.cloudapp.azure.com";
 
 pub const DEFAULT_HISTORY_CAP: u32 = 100_000;
 pub const DEFAULT_SLEEP_MINUTES: u32 = 5;
@@ -48,6 +50,9 @@ pub struct Settings {
     // Search
     pub search_template: String,
 
+    // Room calls
+    pub room_server: String,
+
     // Privacy
     pub clear_history_on_exit: bool,
     pub clear_cookies_on_exit: bool,
@@ -73,6 +78,7 @@ impl Default for Settings {
             compact_tab_rows: false,
             density: Density::Comfortable,
             search_template: DEFAULT_SEARCH_TEMPLATE.to_string(),
+            room_server: DEFAULT_ROOM_SERVER.to_string(),
             clear_history_on_exit: false,
             clear_cookies_on_exit: false,
             clear_cache_on_exit: false,
@@ -168,6 +174,13 @@ impl Settings {
                 }
                 self.search_template = s.to_string();
             }
+            "room_server" => {
+                let s = value
+                    .as_str()
+                    .ok_or(UpdateError::BadValue { key: "room_server", value: value.to_string() })?;
+                self.room_server = normalize_room_server(s)
+                    .ok_or(UpdateError::BadValue { key: "room_server", value: value.to_string() })?;
+            }
             "clear_history_on_exit" => {
                 self.clear_history_on_exit =
                     parse_bool(value).ok_or(UpdateError::BadValue { key: "clear_history_on_exit", value: value.to_string() })?
@@ -213,6 +226,22 @@ impl Settings {
             t => t,
         }
     }
+}
+
+/// An http(s) origin, optionally with a base path; blank restores the default.
+fn normalize_room_server(input: &str) -> Option<String> {
+    let trimmed = input.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Some(DEFAULT_ROOM_SERVER.to_string());
+    }
+    let url = url::Url::parse(trimmed).ok()?;
+    let ok = matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.username().is_empty()
+        && url.password().is_none();
+    ok.then(|| trimmed.to_string())
 }
 
 /// Load settings, falling back to defaults. A corrupt file is *not* silently
@@ -378,6 +407,24 @@ mod tests {
         let mut s = Settings::default();
         assert!(s.apply("search_template", &json!("https://e.com/?q=%s")).is_ok());
         assert!(s.apply("search_template", &json!("https://e.com/")).is_err());
+    }
+
+    #[test]
+    fn room_server_is_an_http_origin_and_blank_restores_default() {
+        let mut s = Settings::default();
+        assert_eq!(s.room_server, DEFAULT_ROOM_SERVER);
+        s.apply("room_server", &json!("  http://localhost:5001/ ")).unwrap();
+        assert_eq!(s.room_server, "http://localhost:5001");
+        s.apply("room_server", &json!("https://e.com/kankan")).unwrap();
+        assert_eq!(s.room_server, "https://e.com/kankan");
+        for bad in ["ftp://e.com", "e.com", "https://e.com/?x=1", "https://u:p@e.com", "javascript:alert(1)"] {
+            assert!(s.apply("room_server", &json!(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(s.room_server, "https://e.com/kankan");
+        s.apply("room_server", &json!("")).unwrap();
+        assert_eq!(s.room_server, DEFAULT_ROOM_SERVER);
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.room_server, DEFAULT_ROOM_SERVER, "older settings files get the default");
     }
 
     #[test]

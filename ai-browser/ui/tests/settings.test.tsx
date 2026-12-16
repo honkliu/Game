@@ -16,7 +16,7 @@ it('shows only the running River version in About and follows native state updat
     await act(() => {
       preferences.value = {
         app_version: '9.8.7', theme: 'system', system_dark: false, rail_collapsed: false,
-        vertical_tabs: true, compact_tab_rows: false, density: 'comfortable', search_template: '',
+        vertical_tabs: true, compact_tab_rows: false, density: 'comfortable', search_template: '', room_server: 'https://rooms.example',
         clear_history_on_exit: false, clear_cookies_on_exit: false, clear_cache_on_exit: false,
         always_show_full_url: false, history_cap: 10000, sleep_after_minutes: 30, download_dir: '',
         history_count: 0, engine_name: 'WebView2', engine_version: '123.0.0', data_dir: 'private-profile',

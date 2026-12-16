@@ -347,7 +347,8 @@ describe('contract with the shared shell catalog', () => {
     const catalog = new Map([...rs.matchAll(/api\(\s*"(shell_[^"]+)"\s*,\s*"(?:\\.|[^"\\])*"\s*,\s*&\[([\s\S]*?)\]/g)]
       .map(match => [match[1]!, [...match[2]!.matchAll(/"([^"]+)"/g)].map(operation => operation[1])]));
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-      if (['node_modules', 'sidebar', 'pdf'].includes(entry.name)) return [];
+      // src/lib holds framework-free code shared with other apps (e.g. the SignalR room-call client).
+      if (['node_modules', 'sidebar', 'pdf', 'lib'].includes(entry.name)) return [];
       const path = join(dir, entry.name);
       return entry.isDirectory() ? files(path) : /\.(?:tsx?|m?js)$/.test(path) ? [path] : [];
     });

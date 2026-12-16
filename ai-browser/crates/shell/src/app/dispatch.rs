@@ -345,11 +345,19 @@ impl AppState {
                 self.wv_settings_section_open(section, p.get("skill_draft").cloned());
                 Ok(None)
             }
-            ("shell_settings", "state_get") => Ok(Some(json!({
-                "section": self.settings_page.section,
-                "skill_draft": self.settings_page.skill_draft.take(),
-                "settings": self.wv_settings_state_get(), "downloads": self.downloads,
-            }))),
+            ("shell_settings", "state_get") => {
+                // The pane reads preferences too; only the settings page consumes the draft.
+                let skill_draft = if matches!(self.wv_api_caller().surface, Some(Surface::Sidebar)) {
+                    self.settings_page.skill_draft.clone()
+                } else {
+                    self.settings_page.skill_draft.take()
+                };
+                Ok(Some(json!({
+                    "section": self.settings_page.section,
+                    "skill_draft": skill_draft,
+                    "settings": self.wv_settings_state_get(), "downloads": self.downloads,
+                })))
+            }
             ("shell_settings", "section_set") => self.wv_settings_section_set(p),
             ("shell_ui", "omnibox_focus") => self.wv_ui_omnibox_focus(),
             ("shell_ui", "page_focus") => self.wv_ui_page_focus(),
@@ -386,6 +394,12 @@ impl AppState {
                         return Err("This command is only available from the annotation ribbon".into());
                     }
                     return self.wv_annotation_control(self.api.current, &p["args"]);
+                }
+                if name == "room_join" {
+                    if self.wv_api_caller().surface != Some(Surface::Shell) {
+                        return Err("This command is only available from the toolbar".into());
+                    }
+                    return self.wv_room_join(&p["args"]);
                 }
                 if matches!(name, "remember_page" | "export_pdf" | "annotation_toggle") {
                     if self.wv_api_caller().surface != Some(Surface::Shell) {

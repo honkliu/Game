@@ -1111,6 +1111,50 @@ import { bridge } from './sidebar/mcp.js';
   });
   document.getElementById('btn-ai').addEventListener('click', () => invoke('shell_ui', { operation: 'shortcut', name: 'ask_ai' }));
   el.settings.addEventListener('click', () => invoke('shell_settings', { operation: 'open' }));
+
+  // Room call: the same room id (and token) as the others joins them; an empty id makes one.
+  {
+    const zh = /^zh(?:-|$)/i.test(navigator.language);
+    const form = $('#room-join');
+    const room = $('#room-id');
+    const token = $('#room-token');
+    const join = $('#room-join-btn');
+    room.placeholder = zh ? '房间号' : 'Room';
+    room.setAttribute('aria-label', room.placeholder);
+    token.placeholder = zh ? '口令' : 'Token';
+    token.setAttribute('aria-label', token.placeholder);
+    join.textContent = zh ? '加入' : 'Join';
+    if (zh) form.title = '房间通话：输入和对方相同的房间号（和口令）；留空则创建新房间';
+    const clean = (input, max) => {
+      const value = input.value.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, max);
+      if (input.value !== value) input.value = value;
+    };
+    room.addEventListener('input', () => clean(room, 6));
+    token.addEventListener('input', () => clean(token, 4));
+    const newRoomId = () => {
+      const letters = 'abcdefghijklmnopqrstuvwxyz0123456789';
+      return Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => letters[b % letters.length]).join('');
+    };
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      clean(room, 6);
+      clean(token, 4);
+      if (!room.value) room.value = newRoomId();
+      if (room.value.length < 5) {
+        toast(zh ? '房间号必须是 5–6 位小写字母或数字' : 'Room id must be 5–6 lowercase letters or digits');
+        room.focus();
+        return;
+      }
+      join.disabled = true;
+      try {
+        await invoke('shell_ui', { operation: 'shortcut', name: 'room_join', args: { room: room.value, token: token.value } });
+      } catch (error) {
+        toast(error.message || String(error));
+      } finally {
+        join.disabled = false;
+      }
+    });
+  }
   el.newTab.addEventListener('click', () => invoke('shell_tab', { operation: 'open' }));
   $('#new-files').addEventListener('click', () => invoke('shell_files', { operation: 'open' }));
   el.newCanvas.addEventListener('click', () => {

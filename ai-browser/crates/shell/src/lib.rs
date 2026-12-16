@@ -33,6 +33,7 @@ pub mod pdf;
 #[cfg(windows)]
 mod native_pdf;
 pub mod platform;
+pub mod room;
 pub mod session;
 pub mod settings;
 pub mod store;
