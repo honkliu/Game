@@ -13,7 +13,8 @@ import * as signalR from '@microsoft/signalr';
 
 export const ROOM_ID_PATTERN = /^[a-z0-9]{5,6}$/;
 export const ROOM_TOKEN_PATTERN = /^[a-z0-9]{0,4}$/;
-export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+/** Google STUN is unreachable from mainland China, so use the coturn on talko (STUN needs no credentials). */
+export const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:talko.eastasia.cloudapp.azure.com:3478' }];
 
 const ROOM_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
@@ -153,6 +154,8 @@ interface JoinResult {
   selfId: string | null;
   isCreator: boolean;
   peers: Array<{ id: string; name: string; isCreator: boolean }>;
+  /** TURN relays with this member's time-limited credentials. Absent on servers without TURN. */
+  iceServers?: RTCIceServer[] | null;
 }
 
 type SignalPayload =
@@ -190,6 +193,7 @@ export const initialSnapshot: RoomCallSnapshot = {
 export class RoomCall {
   private readonly hubUrl: string;
   private readonly iceServers: RTCIceServer[];
+  private serverIceServers: RTCIceServer[] = [];
   private readonly skipNegotiation: boolean;
   private readonly listeners = new Set<() => void>();
   private readonly peers = new Map<string, PeerEntry>();
@@ -359,6 +363,7 @@ export class RoomCall {
       throw new RoomCallError(code);
     }
 
+    this.serverIceServers = result.iceServers ?? [];
     this.update({ status: 'joined', roomId: result.roomId, selfId: result.selfId, isCreator: result.isCreator });
     for (const peer of result.peers) {
       this.ensurePeer(peer.id, peer.name, peer.isCreator, true);
@@ -402,7 +407,7 @@ export class RoomCall {
   }
 
   private createPeerConnection(entry: PeerEntry): RTCPeerConnection {
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+    const pc = new RTCPeerConnection({ iceServers: [...this.iceServers, ...this.serverIceServers] });
     const peerId = entry.info.id;
 
     pc.onicecandidate = (event) => {
