@@ -46,11 +46,13 @@ pub fn is_room_url(url: &str) -> bool {
     parse(url).is_some()
 }
 
-/// The bundled call page for a room URL, told which room server to use.
-pub fn asset_url(url: &str, server: &str) -> Option<String> {
+/// The bundled call page for a room URL, told which room server to use and the user's name
+/// (left out when empty, so the page makes one up).
+pub fn asset_url(url: &str, server: &str, name: &str) -> Option<String> {
     let (room, token) = parse(url)?;
-    let server = percent_encoding::utf8_percent_encode(server, percent_encoding::NON_ALPHANUMERIC);
-    Some(format!("asset://shell/pages/{PAGE}#server={server}&room={room}&token={token}"))
+    let encode = |s| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC);
+    let name = if name.is_empty() { String::new() } else { format!("&name={}", encode(name)) };
+    Some(format!("asset://shell/pages/{PAGE}#server={}&room={room}&token={token}{name}", encode(server)))
 }
 
 /// The `native://room` URL a loaded call page stands for; `None` for anything else.
@@ -101,13 +103,17 @@ mod tests {
     #[test]
     fn the_call_page_gets_the_room_and_an_encoded_server() {
         assert_eq!(
-            asset_url("native://room?room=abc123&token=x9", "http://localhost:5001").unwrap(),
+            asset_url("native://room?room=abc123&token=x9", "http://localhost:5001", "").unwrap(),
             "asset://shell/pages/room.html#server=http%3A%2F%2Flocalhost%3A5001&room=abc123&token=x9"
         );
-        assert_eq!(asset_url("native://settings", "http://localhost:5001"), None);
+        assert_eq!(
+            asset_url("native://room?room=abc123", "https://e.com", "小 &=").unwrap(),
+            "asset://shell/pages/room.html#server=https%3A%2F%2Fe%2Ecom&room=abc123&token=&name=%E5%B0%8F%20%26%3D"
+        );
+        assert_eq!(asset_url("native://settings", "http://localhost:5001", ""), None);
         for loaded in [
             "asset://shell/pages/room.html#server=x&room=abc123&token=x9",
-            "https://asset.shell/pages/room.html#server=x&room=abc123&token=x9",
+            "https://asset.shell/pages/room.html#server=x&room=abc123&token=x9&name=Bob",
         ] {
             assert_eq!(page_room_url(loaded).as_deref(), Some("native://room?room=abc123&token=x9"));
         }

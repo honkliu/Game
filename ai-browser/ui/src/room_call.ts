@@ -10,15 +10,18 @@ export interface RoomPageArgs {
   server: string;
   room: string | null;
   token: string | null;
+  /** The name typed in the toolbar; `null` when none, so the page makes one up. */
+  name: string | null;
 }
 
-/** `#server=<encoded>&room=<id>&token=<t>`, as built by the shell (`room::asset_url`). */
+/** `#server=<encoded>&room=<id>&token=<t>[&name=<encoded>]`, as built by the shell (`room::asset_url`). */
 export function readRoomHash(hash: string): RoomPageArgs {
   const params = new URLSearchParams(hash.replace(/^#/, ''));
   return {
     server: params.get('server') || DEFAULT_ROOM_SERVER,
     room: normalizeRoomId(params.get('room')),
     token: normalizeRoomToken(params.get('token') ?? ''),
+    name: params.get('name')?.trim().slice(0, 40) || null,
   };
 }
 

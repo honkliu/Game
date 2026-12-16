@@ -1112,42 +1112,55 @@ import { bridge } from './sidebar/mcp.js';
   document.getElementById('btn-ai').addEventListener('click', () => invoke('shell_ui', { operation: 'shortcut', name: 'ask_ai' }));
   el.settings.addEventListener('click', () => invoke('shell_settings', { operation: 'open' }));
 
-  // Room call: the same room id (and token) as the others joins them; an empty id makes one.
+  // Room call: "room/token" like the others joins them; an empty box makes a room.
   {
     const zh = /^zh(?:-|$)/i.test(navigator.language);
     const form = $('#room-join');
-    const room = $('#room-id');
-    const token = $('#room-token');
+    const code = $('#room-code');
+    const name = $('#room-name');
     const join = $('#room-join-btn');
-    room.placeholder = zh ? '房间号' : 'Room';
-    room.setAttribute('aria-label', room.placeholder);
-    token.placeholder = zh ? '口令' : 'Token';
-    token.setAttribute('aria-label', token.placeholder);
-    join.textContent = zh ? '加入' : 'Join';
-    if (zh) form.title = '房间通话：输入和对方相同的房间号（和口令）；留空则创建新房间';
-    const clean = (input, max) => {
-      const value = input.value.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, max);
-      if (input.value !== value) input.value = value;
+    code.placeholder = zh ? '房间号/口令' : 'Room/token';
+    code.setAttribute('aria-label', code.placeholder);
+    name.placeholder = zh ? '名字' : 'Name';
+    name.setAttribute('aria-label', zh ? '你的名字' : 'Your name');
+    join.title = zh ? '加入' : 'Join';
+    join.setAttribute('aria-label', join.title);
+    if (zh) form.title = '房间通话：输入和对方相同的 房间号/口令（如 12345/12）；留空则创建新房间';
+    // Lowercase letters and digits, at most one "/" between the room (≤6) and the token (≤4).
+    const split = (text) => {
+      const lower = text.toLowerCase();
+      const slash = lower.indexOf('/');
+      const part = (s, max) => s.replace(/[^a-z0-9]/g, '').slice(0, max);
+      return slash < 0
+        ? { room: part(lower, 6), token: '', slash: false }
+        : { room: part(lower.slice(0, slash), 6), token: part(lower.slice(slash + 1), 4), slash: true };
     };
-    room.addEventListener('input', () => clean(room, 6));
-    token.addEventListener('input', () => clean(token, 4));
+    const clean = () => {
+      const { room, token, slash } = split(code.value);
+      const value = slash ? `${room}/${token}` : room;
+      if (code.value !== value) code.value = value;
+    };
+    code.addEventListener('input', clean);
+    on('state.settings', (p) => {
+      if (document.activeElement !== name) name.value = (p && p.room_name) || '';
+    });
     const newRoomId = () => {
       const letters = 'abcdefghijklmnopqrstuvwxyz0123456789';
       return Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => letters[b % letters.length]).join('');
     };
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      clean(room, 6);
-      clean(token, 4);
-      if (!room.value) room.value = newRoomId();
-      if (room.value.length < 5) {
+      let { room, token } = split(code.value);
+      if (!room) room = newRoomId();
+      code.value = token ? `${room}/${token}` : room;
+      if (room.length < 5) {
         toast(zh ? '房间号必须是 5–6 位小写字母或数字' : 'Room id must be 5–6 lowercase letters or digits');
-        room.focus();
+        code.focus();
         return;
       }
       join.disabled = true;
       try {
-        await invoke('shell_ui', { operation: 'shortcut', name: 'room_join', args: { room: room.value, token: token.value } });
+        await invoke('shell_ui', { operation: 'shortcut', name: 'room_join', args: { room, token, name: name.value.trim() } });
       } catch (error) {
         toast(error.message || String(error));
       } finally {

@@ -61,8 +61,33 @@ export interface RoomParticipant {
   isCreator: boolean;
   stream: MediaStream;
   connectionState: RTCPeerConnectionState | 'new';
+  /** How the connected media flows; `null` until known. */
+  route: RoomRoute | null;
   audioEnabled: boolean;
   videoEnabled: boolean;
+}
+
+/** Media goes straight between the two browsers, or through the TURN relay. */
+export type RoomRoute = 'direct' | 'relay';
+
+/** The route of a peer connection's selected candidate pair; `null` while none is selected. */
+export async function connectionRoute(pc: RTCPeerConnection): Promise<RoomRoute | null> {
+  if (typeof pc.getStats !== 'function') return null;
+  const stats = await pc.getStats();
+  let pair: { localCandidateId?: string; remoteCandidateId?: string } | undefined;
+  stats.forEach((s) => {
+    if (s.type === 'transport' && s.selectedCandidatePairId) pair = stats.get(s.selectedCandidatePairId);
+  });
+  // Browsers without the transport stat mark the pair in use as nominated and succeeded.
+  if (!pair) {
+    stats.forEach((s) => {
+      if (!pair && s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') pair = s;
+    });
+  }
+  const local = pair?.localCandidateId ? stats.get(pair.localCandidateId) : undefined;
+  const remote = pair?.remoteCandidateId ? stats.get(pair.remoteCandidateId) : undefined;
+  if (!local || !remote) return null;
+  return local.candidateType === 'relay' || remote.candidateType === 'relay' ? 'relay' : 'direct';
 }
 
 export interface RoomCallSnapshot {
@@ -381,6 +406,7 @@ export class RoomCall {
           isCreator,
           stream: new MediaStream(),
           connectionState: 'new',
+          route: null,
           audioEnabled: true,
           videoEnabled: true,
         },
@@ -423,8 +449,17 @@ export class RoomCall {
     };
     pc.onconnectionstatechange = () => {
       if (this.peers.get(peerId) !== entry || entry.pc !== pc) return;
-      entry.info = { ...entry.info, connectionState: pc.connectionState };
+      entry.info = { ...entry.info, connectionState: pc.connectionState, route: null };
       this.emitParticipants();
+      if (pc.connectionState === 'connected') {
+        void connectionRoute(pc)
+          .then((route) => {
+            if (!route || this.peers.get(peerId) !== entry || entry.pc !== pc || pc.connectionState !== 'connected') return;
+            entry.info = { ...entry.info, route };
+            this.emitParticipants();
+          })
+          .catch(() => undefined);
+      }
       if (pc.connectionState === 'failed' && entry.initiator) {
         this.enqueue(peerId, () => this.sendOffer(peerId, true));
       }

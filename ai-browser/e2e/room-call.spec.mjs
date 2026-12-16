@@ -75,10 +75,9 @@ async function startRiver() {
   return app;
 }
 
-/** Types into the toolbar's room box and presses Join. */
+/** Types "room/token" into the toolbar's room box and presses the join icon. */
 async function toolbarJoin(app, room, token = '') {
-  await app.shell.locator('#room-id').fill(room);
-  await app.shell.locator('#room-token').fill(token);
+  await app.shell.locator('#room-code').fill(token ? `${room}/${token}` : room);
   await app.shell.locator('#room-join-btn').click();
 }
 
@@ -104,19 +103,19 @@ process.exitCode = await run([
       await until('the article', async () => (await activeTab(app))?.url === article);
       const before = (await tabs(app)).tabs.length;
 
-      // The room box only takes lowercase letters and digits; a too-short id is refused.
-      await app.shell.locator('#room-id').fill('AB-c');
-      assert.equal(await app.shell.locator('#room-id').inputValue(), 'abc');
-      await app.shell.locator('#room-token').fill('Zz9!x7');
-      assert.equal(await app.shell.locator('#room-token').inputValue(), 'zz9x');
+      // The room box takes "room/token" in lowercase letters and digits (token ≤ 4); a too-short id is refused.
+      await app.shell.locator('#room-code').fill('AB-c/Zz9!x7');
+      assert.equal(await app.shell.locator('#room-code').inputValue(), 'abc/zz9x');
       await app.shell.locator('#room-join-btn').click();
       await sleep(800);
       assert.equal(roomPages(app).length, 0, 'a 3-letter room id does not join');
 
-      // Empty room id: Join makes one up and writes it into the box.
+      // Empty room id: joining makes one up and writes it into the box; the name box names us.
+      await app.shell.locator('#room-name').fill('  小明 ');
       await toolbarJoin(app, '', 'Zz9');
-      const room = await app.shell.locator('#room-id').inputValue();
+      const [room, roomToken] = (await app.shell.locator('#room-code').inputValue()).split('/');
       assert.match(room, /^[a-z0-9]{6}$/);
+      assert.equal(roomToken, 'zz9');
       const river = await roomPage(app);
       await until('River joined', async () => await status(river) === 'joined');
       assert.equal(await attr(river, '[data-testid="room-call-window"]', 'data-room-id'), room);
@@ -137,7 +136,11 @@ process.exitCode = await run([
 
       await until('media River → KanKan', () => remoteMediaFlowing(kankan, 1));
       await until('media KanKan → River', () => remoteMediaFlowing(river, 1));
-      assert.match(await attr(kankan, '[data-testid="room-call-tile"]', 'data-name'), /^River-[a-z0-9]{4}$/);
+      assert.equal(await attr(kankan, '[data-testid="room-call-tile"]', 'data-name'), '小明');
+      assert.equal((await app.invoke('shell_settings', { operation: 'state_get' })).settings.room_name, '小明', 'the name is kept for next time');
+      // Two browsers on one machine connect directly; neither token nor creator is shown.
+      await until('River shows the route', async () => await attr(river, '[data-testid="room-call-tile"]', 'data-route') === 'direct');
+      assert.doesNotMatch(await river.locator('[data-testid="room-call-window"]').innerText(), /zz9|Creator|创建人/);
 
       // Mute travels both ways.
       await river.locator('[data-testid="room-call-toggle-audio"]').click();
@@ -147,7 +150,8 @@ process.exitCode = await run([
       await until('KanKan camera-off seen by River', async () => await attr(river, '[data-testid="room-call-tile"]', 'data-video') === 'off');
       await kankan.getByTestId('room-call-toggle-video').click();
 
-      // Text during the call, both ways (River's chat is open by default, KanKan's is not).
+      // Text during the call, both ways (both chats start closed, as on /square).
+      await river.locator('[data-testid="room-chat-toggle"]').click();
       await river.locator('[data-testid="room-chat-input"]').fill('hello from River');
       await river.locator('[data-testid="room-chat-input"]').press('Enter');
       await kankan.getByTestId('room-chat-unread').waitFor();
@@ -209,6 +213,8 @@ process.exitCode = await run([
       const settings = await activeTab(app);
       const before = (await tabs(app)).tabs.length;
 
+      // Without a name the call page makes one up.
+      await app.shell.locator('#room-name').fill('');
       await toolbarJoin(app, 'e2e123');
       await until('a new room tab', async () => (await activeTab(app))?.url === 'native://room?room=e2e123');
       const roomTab = await activeTab(app);

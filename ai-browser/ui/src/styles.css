@@ -238,10 +238,14 @@ body[data-mode="room"] #app { border-left: none; background: #0E1013; color: #ED
 .room-tile video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
 .room-tile.is-thumb video { object-fit: cover; }
 .room-tile-avatar { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 600 36px/1 var(--font-ui); color: #EDEFF2; background: #2A2E36; }
-.room-tile-status { position: absolute; top: 6px; left: 8px; font: var(--text-xs); color: #EDEFF2; }
+.room-tile-muted { display: inline-flex; flex: none; }
+.room-tile-connecting { flex: none; font: var(--text-xs); color: #E8B04B; }
+.room-route { flex: none; padding: 0 6px; border-radius: 8px; font: var(--text-xs); color: #FFFFFF; }
+.room-route.is-direct { background: rgba(46, 160, 67, 0.85); }
+.room-route.is-relay { background: rgba(210, 140, 30, 0.9); }
 .room-tile-label { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 4px; padding: 3px 8px; font: var(--text-sm); color: #FFFFFF; background: linear-gradient(transparent, rgba(0,0,0,0.65)); }
 .room-tile-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.room-creator { flex: none; padding: 0 4px; border-radius: var(--radius-sm); background: var(--accent); color: #FFFFFF; font: var(--text-xs); }
+
 .room-chat { flex: none; width: 300px; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: var(--radius-md); background: #1A1D22; }
 .room-chat-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; user-select: text; }
 .room-chat-msg { max-width: 90%; align-self: flex-start; padding: 4px 8px; border-radius: var(--radius-md); background: #2A2E36; }
@@ -253,7 +257,24 @@ body[data-mode="room"] #app { border-left: none; background: #0E1013; color: #ED
 .room-chat-form textarea { flex: 1; min-width: 0; resize: none; padding: 4px 8px; border: 1px solid #3A3F47; border-radius: var(--radius-sm); background: #0E1013; color: #EDEFF2; font: var(--text-base); }
 .room-chat-form textarea:focus { outline: none; border-color: var(--accent); }
 .room-controls { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.room-badge { margin-left: 4px; padding: 0 5px; border-radius: 8px; background: #FF6B81; color: #FFFFFF; font: var(--text-xs); }
+.room-badge { position: absolute; top: 0; right: 0; min-width: 16px; padding: 0 4px; border-radius: 8px; background: #F44336; color: #FFFFFF; font: 600 11px/16px var(--font-ui); text-align: center; }
+.room-call-title { font-family: var(--font-mono); }
+.room-info { flex: none; padding: 2px 10px; border-radius: var(--radius-sm); background: rgba(41, 182, 246, 0.15); color: #81D4FA; font: var(--text-sm); }
+.room-icon { display: block; flex: none; }
+.room-layouts { gap: 0; border: 1px solid #3A3F47; border-radius: var(--radius-sm); overflow: hidden; }
+.room-layout-btn { display: inline-flex; align-items: center; justify-content: center; padding: 4px; color: #9AA1AE; background: transparent; border: none; cursor: pointer; }
+.room-layout-btn + .room-layout-btn { border-left: 1px solid #3A3F47; }
+.room-layout-btn:hover { background: #282B30; color: #EDEFF2; }
+.room-layout-btn.is-on { background: rgba(144, 202, 249, 0.16); color: #90CAF9; }
+.room-controls.is-call { justify-content: center; gap: 12px; padding-top: 8px; border-top: 1px solid #2A2E36; }
+.room-icon-btn { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; border: none; border-radius: 50%; background: transparent; color: #EDEFF2; cursor: pointer; }
+.room-icon-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
+.room-icon-btn:disabled { opacity: 0.4; cursor: default; }
+.room-icon-btn.is-off { color: #F44336; }
+.room-icon-btn.is-primary { color: #90CAF9; }
+.room-icon-btn.is-leave { background: #D32F2F; color: #FFFFFF; }
+.room-icon-btn.is-leave:hover { background: #B71C1C; }
+.room-chat-form .room-icon-btn { width: 34px; height: 34px; }
 @media (max-width: 640px) {
   .room-body { flex-direction: column; }
   .room-chat { width: auto; height: 40%; }

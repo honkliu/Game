@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_SEARCH_TEMPLATE: &str = "http://talko.eastasia.cloudapp.azure.com:3010/ui/?q=%s";
 /// Signalling server for room calls (the KanKan API's anonymous `/hub/room`).
 pub const DEFAULT_ROOM_SERVER: &str = "https://talko.eastasia.cloudapp.azure.com";
+/// Same cap as the room server's `RoomRegistry.MaxNameLength`.
+pub const ROOM_NAME_MAX: usize = 40;
 
 pub const DEFAULT_HISTORY_CAP: u32 = 100_000;
 pub const DEFAULT_SLEEP_MINUTES: u32 = 5;
@@ -52,6 +54,8 @@ pub struct Settings {
 
     // Room calls
     pub room_server: String,
+    /// The name others see in a call; empty lets the call page make one up.
+    pub room_name: String,
 
     // Privacy
     pub clear_history_on_exit: bool,
@@ -79,6 +83,7 @@ impl Default for Settings {
             density: Density::Comfortable,
             search_template: DEFAULT_SEARCH_TEMPLATE.to_string(),
             room_server: DEFAULT_ROOM_SERVER.to_string(),
+            room_name: String::new(),
             clear_history_on_exit: false,
             clear_cookies_on_exit: false,
             clear_cache_on_exit: false,
@@ -180,6 +185,12 @@ impl Settings {
                     .ok_or(UpdateError::BadValue { key: "room_server", value: value.to_string() })?;
                 self.room_server = normalize_room_server(s)
                     .ok_or(UpdateError::BadValue { key: "room_server", value: value.to_string() })?;
+            }
+            "room_name" => {
+                let s = value
+                    .as_str()
+                    .ok_or(UpdateError::BadValue { key: "room_name", value: value.to_string() })?;
+                self.room_name = s.trim().chars().filter(|c| !c.is_control()).take(ROOM_NAME_MAX).collect();
             }
             "clear_history_on_exit" => {
                 self.clear_history_on_exit =
@@ -425,6 +436,17 @@ mod tests {
         assert_eq!(s.room_server, DEFAULT_ROOM_SERVER);
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(old.room_server, DEFAULT_ROOM_SERVER, "older settings files get the default");
+    }
+
+    #[test]
+    fn room_name_is_trimmed_and_capped() {
+        let mut s = Settings::default();
+        assert_eq!(s.room_name, "");
+        s.apply("room_name", &json!("  小明\n ")).unwrap();
+        assert_eq!(s.room_name, "小明");
+        s.apply("room_name", &json!("x".repeat(100))).unwrap();
+        assert_eq!(s.room_name.chars().count(), ROOM_NAME_MAX);
+        assert!(s.apply("room_name", &json!(1)).is_err());
     }
 
     #[test]

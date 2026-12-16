@@ -400,6 +400,7 @@ impl AppState {
             "density": self.settings.density,
             "search_template": self.settings.search_template,
             "room_server": self.settings.room_server,
+            "room_name": self.settings.room_name,
             "clear_history_on_exit": self.settings.clear_history_on_exit,
             "clear_cookies_on_exit": self.settings.clear_cookies_on_exit,
             "clear_cache_on_exit": self.settings.clear_cache_on_exit,
@@ -585,7 +586,7 @@ impl AppState {
             )
         } else if let Some(path) = crate::files::page_path(url) {
             files::asset_url(path.as_deref())
-        } else if let Some(page) = crate::room::asset_url(url, &self.settings.room_server) {
+        } else if let Some(page) = crate::room::asset_url(url, &self.settings.room_server, &self.settings.room_name) {
             page
         } else {
             host::expand_internal(url, &host::newtab_url(&self.store))

@@ -32,7 +32,7 @@ const $$ = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)];
 const click = (el: Element | null) => act(() => (el as HTMLElement).click());
 
 const peer = (id: string, name = id): RoomParticipant => ({
-  id, name, isCreator: false, stream: null as unknown as MediaStream, connectionState: 'connected', audioEnabled: true, videoEnabled: true,
+  id, name, isCreator: false, stream: null as unknown as MediaStream, connectionState: 'connected', route: null, audioEnabled: true, videoEnabled: true,
 });
 
 const inCall = (patch: Partial<RoomCallSnapshot> = {}): RoomCallSnapshot => ({
@@ -48,8 +48,9 @@ async function openPage(hash: string, join: () => Promise<void> = () => Promise.
 }
 
 it('reads the server, room and token the shell put in the page URL', () => {
-  expect(readRoomHash('#server=http%3A%2F%2Flocalhost%3A5001&room=AbC123&token=K9')).toEqual({ server: 'http://localhost:5001', room: 'abc123', token: 'k9' });
-  expect(readRoomHash('#room=abc12')).toEqual({ server: DEFAULT_ROOM_SERVER, room: 'abc12', token: '' });
+  expect(readRoomHash('#server=http%3A%2F%2Flocalhost%3A5001&room=AbC123&token=K9')).toEqual({ server: 'http://localhost:5001', room: 'abc123', token: 'k9', name: null });
+  expect(readRoomHash('#room=abc12')).toEqual({ server: DEFAULT_ROOM_SERVER, room: 'abc12', token: '', name: null });
+  expect(readRoomHash('#room=abc12&name=%E5%B0%8F%20%26%3D').name).toBe('小 &=');
   expect(readRoomHash('#room=ab').room).toBeNull();
   expect(readRoomHash('#room=abc12&token=toolong').token).toBeNull();
   expect(roomHubUrl('https://rooms.example/')).toBe('https://rooms.example/hub/room');
@@ -138,6 +139,8 @@ it('sends chat with Enter, keeps Shift+Enter as a new line and says when no one 
   await openPage('#room=abc123');
   const send = vi.spyOn(RoomCall.prototype, 'sendMessage').mockReturnValueOnce(false).mockReturnValue(true);
   await act(() => { roomCallState.value = inCall({ participants: [peer('a', 'Alice')] }); });
+  expect($('room-chat')).toBeNull();
+  await click($('room-chat-toggle'));
   const input = $<HTMLTextAreaElement>('room-chat-input')!;
   const typeText = (value: string) => act(() => { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); });
   const key = (init: KeyboardEventInit) => act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })); });
@@ -162,6 +165,7 @@ it('shows messages, and counts unread ones while the chat is closed', async () =
   await openPage('#room=abc123');
   const msg = (id: number, self: boolean, text: string) => ({ id, fromId: self ? 'me' : 'a', name: self ? 'River-test' : 'Alice', text, at: 0, self });
   await act(() => { roomCallState.value = inCall({ participants: [peer('a', 'Alice')], messages: [msg(1, true, 'hello')] }); });
+  await click($('room-chat-toggle'));
   expect($$('[data-testid="room-chat-message"]').map((m) => m.dataset.self)).toEqual(['true']);
 
   await click($('room-chat-toggle'));
@@ -179,6 +183,17 @@ it('shows messages, and counts unread ones while the chat is closed', async () =
   // Closing again: nothing new, so no badge.
   await click($('room-chat-toggle'));
   expect($('room-chat-unread')).toBeNull();
+});
+
+it('shows whether each person is connected directly or through the relay', async () => {
+  await openPage('#room=abc123&token=k9');
+  await act(() => { roomCallState.value = inCall({ token: 'k9', isCreator: true, participants: [{ ...peer('a'), route: 'direct' }, { ...peer('b'), route: 'relay' }, { ...peer('c'), connectionState: 'connecting', route: null }] }); });
+  const route = (id: string) => host.querySelector(`[data-peer-id="${id}"]`)!.querySelector('[data-testid="room-call-route"]')?.textContent ?? null;
+  expect(route('a')).toMatch(/Direct connected|直连/);
+  expect(route('b')).toMatch(/Network relayed|网络中继/);
+  expect(route('c')).toBeNull();
+  // Neither the token nor who created the room is shown.
+  expect(host.textContent).not.toMatch(/k9|Creator|创建人/);
 });
 
 it('saves the room server from Browser preferences', async () => {

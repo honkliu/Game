@@ -15,6 +15,7 @@ import {
   mainTile,
   type RoomCallErrorCode,
   type RoomLayout,
+  type RoomRoute,
 } from '../lib/roomCall';
 import { notifyLeft, readRoomHash, roomCall, roomCallState } from '../room_call';
 
@@ -22,13 +23,15 @@ const zh = /^zh(?:-|$)/i.test(navigator.language);
 
 const STRINGS = {
   title: ['Room', '房间'],
-  token: ['Token', '口令'],
   you: ['You', '我'],
-  creator: ['Creator', '创建人'],
   joining: ['Joining…', '加入中…'],
   waiting: ['Waiting for others to join this room…', '等待其他人加入此房间…'],
   connecting: ['Connecting…', '连接中…'],
   reconnecting: ['Reconnecting…', '重新连接中…'],
+  direct: ['Direct connected', '直连'],
+  relay: ['Network relayed', '网络中继'],
+  directHint: ['Video and sound go straight between you and this person.', '视频和声音在你和对方之间直接传输。'],
+  relayHint: ['Video and sound go through the relay server, because a direct connection was not possible.', '无法直连，视频和声音经由中继服务器传输。'],
   mute: ['Mute', '静音'],
   unmute: ['Unmute', '取消静音'],
   cameraOff: ['Camera off', '关闭摄像头'],
@@ -82,6 +85,28 @@ export function displayName(): string {
   }
 }
 
+// Material icons (Apache 2.0), the same ones KanKan's /square call window uses.
+const ICONS = {
+  grid: 'M3 3v8h8V3H3zm6 6H5V5h4v4zm-6 4v8h8v-8H3zm6 6H5v-4h4v4zm4-16v8h8V3h-8zm6 6h-4V5h4v4zm-6 4v8h8v-8h-8zm6 6h-4v-4h4v4z',
+  speaker: 'M16 20H2V4h14v16zm2-12h4V4h-4v4zm0 12h4v-4h-4v4zm0-6h4v-4h-4v4z',
+  solo: 'M18 4H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H6V6h12v12z',
+  mic: 'M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z',
+  micOff: 'M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3 3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z',
+  videocam: 'M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z',
+  videocamOff: 'M21 6.5l-4 4V7c0-.55-.45-1-1-1H9.82L21 17.18V6.5zM3.27 2 2 3.27 4.73 6H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.21 0 .39-.08.54-.18L19.73 21 21 19.73 3.27 2z',
+  chat: 'M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z',
+  callEnd: 'M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z',
+  send: 'M2.01 21 23 12 2.01 3 2 10l15 2-15 2z',
+} as const;
+
+function Icon({ name, size = 24 }: { name: keyof typeof ICONS; size?: number }) {
+  return (
+    <svg class="room-icon" viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">
+      <path d={ICONS[name]} fill="currentColor" />
+    </svg>
+  );
+}
+
 function Video({ stream, muted }: { stream: MediaStream | null; muted: boolean }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
@@ -100,14 +125,15 @@ interface TileModel {
   name: string;
   stream: MediaStream | null;
   self: boolean;
-  isCreator: boolean;
   audio: boolean;
   video: boolean;
   connectionState?: string;
+  route?: RoomRoute | null;
 }
 
 function Tile({ tile, role, hint, onClick }: { tile: TileModel; role: 'grid' | 'main' | 'thumb' | 'hidden'; hint: string; onClick: () => void }) {
   const connecting = tile.connectionState !== undefined && tile.connectionState !== 'connected';
+  const route = !connecting && tile.route ? tile.route : null;
   return (
     <div
       class={`room-tile is-${role}`}
@@ -116,6 +142,7 @@ function Tile({ tile, role, hint, onClick }: { tile: TileModel; role: 'grid' | '
       data-name={tile.name}
       data-role={role}
       data-connection-state={tile.connectionState}
+      data-route={route ?? undefined}
       data-audio={tile.audio ? 'on' : 'off'}
       data-video={tile.video ? 'on' : 'off'}
       title={hint}
@@ -123,11 +150,15 @@ function Tile({ tile, role, hint, onClick }: { tile: TileModel; role: 'grid' | '
     >
       <Video stream={tile.stream} muted={tile.self} />
       {!tile.video ? <div class="room-tile-avatar">{tile.name.slice(0, 1).toUpperCase()}</div> : null}
-      {connecting ? <div class="room-tile-status">{t('connecting')}</div> : null}
       <div class="room-tile-label">
-        {!tile.audio ? <span data-testid="tile-muted" title={t('unmute')}>🔇</span> : null}
+        {!tile.audio ? <span class="room-tile-muted" data-testid="tile-muted"><Icon name="micOff" size={16} /></span> : null}
         <span class="room-tile-name">{tile.self ? `${tile.name} (${t('you')})` : tile.name}</span>
-        {tile.isCreator ? <span class="room-creator">{t('creator')}</span> : null}
+        {connecting ? <span class="room-tile-connecting">{t('connecting')}</span> : null}
+        {route ? (
+          <span class={`room-route is-${route}`} data-testid="room-call-route" title={t(route === 'relay' ? 'relayHint' : 'directHint')}>
+            {t(route)}
+          </span>
+        ) : null}
       </div>
     </div>
   );
@@ -164,7 +195,6 @@ function Stage({ layout, setLayout }: { layout: RoomLayout; setLayout: (l: RoomL
       name: s.selfName,
       stream: s.localStream,
       self: true,
-      isCreator: s.isCreator,
       audio: s.audioEnabled && !!s.localStream?.getAudioTracks().length,
       video: s.videoEnabled && !!s.localStream?.getVideoTracks().length,
     },
@@ -175,10 +205,10 @@ function Stage({ layout, setLayout }: { layout: RoomLayout; setLayout: (l: RoomL
       name: p.name,
       stream: p.stream,
       self: false,
-      isCreator: p.isCreator,
       audio: p.audioEnabled,
       video: p.videoEnabled,
       connectionState: p.connectionState,
+      route: p.route,
     })),
   ];
   const main = mainTile(s.participants.map((p) => p.id), pinned);
@@ -268,7 +298,9 @@ function Chat({ call }: { call: RoomCall }) {
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
           }}
         />
-        <button type="submit" class="chip-btn is-accent" data-testid="room-chat-send" disabled={!text.trim() || s.status !== 'joined'}>{t('send')}</button>
+        <button type="submit" class="room-icon-btn is-primary" data-testid="room-chat-send" title={t('send')} aria-label={t('send')} disabled={!text.trim() || s.status !== 'joined'}>
+          <Icon name="send" size={20} />
+        </button>
       </form>
     </aside>
   );
@@ -277,7 +309,7 @@ function Chat({ call }: { call: RoomCall }) {
 function CallView({ call, leave }: { call: RoomCall; leave: () => void }) {
   const s = roomCallState.value;
   const [layout, setLayout] = useState<RoomLayout>('grid');
-  const [chatOpen, setChatOpen] = useState(true);
+  const [chatOpen, setChatOpen] = useState(false);
   const [seen, setSeen] = useState(0);
   const unread = chatOpen ? 0 : s.messages.filter((m) => !m.self && m.id > seen).length;
   useEffect(() => {
@@ -290,26 +322,26 @@ function CallView({ call, leave }: { call: RoomCall; leave: () => void }) {
   return (
     <div class="room-call" data-testid="room-call-window" data-room-id={s.roomId ?? ''} data-status={s.status} data-creator={String(s.isCreator)}>
       <header class="room-call-head">
-        <strong data-testid="room-call-title">📹 {t('title')} {s.roomId}</strong>
-        {s.token ? <span class="room-muted">{t('token')} {s.token}</span> : null}
-        {s.status === 'reconnecting' ? <span class="room-muted">{t('reconnecting')}</span> : null}
+        <strong class="room-call-title" data-testid="room-call-title">{t('title')} {s.roomId}</strong>
         <span class="bar-fill" />
         <div class="room-layouts" role="group" aria-label={t('layout')}>
           {ROOM_LAYOUTS.map((l) => (
             <button
               key={l}
               type="button"
-              class={`chip-btn${layout === l ? ' is-accent' : ''}`}
+              class={`room-layout-btn${layout === l ? ' is-on' : ''}`}
               data-testid={`room-layout-${l}`}
               aria-pressed={layout === l}
-              title={t(`${l}Hint` as keyof typeof STRINGS)}
+              aria-label={t(l)}
+              title={`${t(l)} — ${t(`${l}Hint` as keyof typeof STRINGS)}`}
               onClick={() => setLayout(l)}
             >
-              {t(l)}
+              <Icon name={l} size={20} />
             </button>
           ))}
         </div>
       </header>
+      {s.status !== 'joined' ? <div class="room-info">{s.status === 'joining' ? t('connecting') : t('reconnecting')}</div> : null}
       {issue ? <div class="room-note" data-testid="room-call-media-issue">{issue}</div> : null}
       <div class={`room-body${chatOpen ? ' has-chat' : ''}`}>
         <div class="room-main">
@@ -318,18 +350,46 @@ function CallView({ call, leave }: { call: RoomCall; leave: () => void }) {
         </div>
         {chatOpen ? <Chat call={call} /> : null}
       </div>
-      <footer class="room-controls">
-        <button type="button" class="chip-btn" data-testid="room-call-toggle-audio" disabled={!hasAudio} aria-pressed={!s.audioEnabled} onClick={() => call.setAudioEnabled(!s.audioEnabled)}>
-          {s.audioEnabled ? `🎤 ${t('mute')}` : `🔇 ${t('unmute')}`}
+      <footer class="room-controls is-call">
+        <button
+          type="button"
+          class={`room-icon-btn${s.audioEnabled ? '' : ' is-off'}`}
+          data-testid="room-call-toggle-audio"
+          disabled={!hasAudio}
+          aria-pressed={!s.audioEnabled}
+          title={s.audioEnabled ? t('mute') : t('unmute')}
+          aria-label={s.audioEnabled ? t('mute') : t('unmute')}
+          onClick={() => call.setAudioEnabled(!s.audioEnabled)}
+        >
+          <Icon name={s.audioEnabled ? 'mic' : 'micOff'} />
         </button>
-        <button type="button" class="chip-btn" data-testid="room-call-toggle-video" disabled={!hasVideo} aria-pressed={!s.videoEnabled} onClick={() => call.setVideoEnabled(!s.videoEnabled)}>
-          {s.videoEnabled ? `📷 ${t('cameraOff')}` : `🚫 ${t('cameraOn')}`}
+        <button
+          type="button"
+          class={`room-icon-btn${s.videoEnabled ? '' : ' is-off'}`}
+          data-testid="room-call-toggle-video"
+          disabled={!hasVideo}
+          aria-pressed={!s.videoEnabled}
+          title={s.videoEnabled ? t('cameraOff') : t('cameraOn')}
+          aria-label={s.videoEnabled ? t('cameraOff') : t('cameraOn')}
+          onClick={() => call.setVideoEnabled(!s.videoEnabled)}
+        >
+          <Icon name={s.videoEnabled ? 'videocam' : 'videocamOff'} />
         </button>
-        <button type="button" class={`chip-btn${chatOpen ? ' is-accent' : ''}`} data-testid="room-chat-toggle" aria-pressed={chatOpen} onClick={() => setChatOpen(!chatOpen)}>
-          💬 {t('chat')}{unread ? <span class="room-badge" data-testid="room-chat-unread">{unread}</span> : null}
+        <button
+          type="button"
+          class={`room-icon-btn${chatOpen ? ' is-primary' : ''}`}
+          data-testid="room-chat-toggle"
+          aria-pressed={chatOpen}
+          title={t('chat')}
+          aria-label={t('chat')}
+          onClick={() => setChatOpen(!chatOpen)}
+        >
+          <Icon name="chat" />
+          {unread ? <span class="room-badge" data-testid="room-chat-unread">{unread}</span> : null}
         </button>
-        <span class="bar-fill" />
-        <button type="button" class="chip-btn is-danger" data-testid="room-call-leave" onClick={leave}>{t('leave')}</button>
+        <button type="button" class="room-icon-btn is-leave" data-testid="room-call-leave" title={t('leave')} aria-label={t('leave')} onClick={leave}>
+          <Icon name="callEnd" />
+        </button>
       </footer>
     </div>
   );
@@ -346,7 +406,7 @@ export function RoomPage() {
     if (!args.room) return;
     setError(null);
     try {
-      await call.join({ roomId: args.room, token: args.token ?? '', name: displayName() });
+      await call.join({ roomId: args.room, token: args.token ?? '', name: args.name ?? displayName() });
     } catch (e) {
       setError(e instanceof RoomCallError ? e.code : 'connection-failed');
     }

@@ -1,4 +1,4 @@
-//! Room calls from the toolbar: the room box, token box and Join before ⚙ (`app.js`).
+//! Room calls from the toolbar: the room/token box, name box and join icon before ⚙ (`app.js`).
 //!
 //! A call is a page like any other (`native://room?…`, see `crate::room`), shown where the
 //! user is: an existing call switches room, the focused canvas cell gets the call on top of
@@ -12,10 +12,19 @@ use crate::host;
 use crate::tabs::TabId;
 
 impl AppState {
-    /// `shell_ui.shortcut room_join {room, token}` from the toolbar.
+    /// `shell_ui.shortcut room_join {room, token, name}` from the toolbar; the name is kept
+    /// in settings for the next call.
     pub(super) fn wv_room_join(&mut self, args: &Value) -> Result<Option<Value>, String> {
         let text = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
         let url = crate::room::room_url(&text("room"), &text("token"))?;
+        if let Some(name) = args.get("name").filter(|n| n.is_string()) {
+            let before = self.settings.room_name.clone();
+            self.settings.apply("room_name", name).map_err(|e| e.to_string())?;
+            if self.settings.room_name != before {
+                self.save_settings();
+                self.emit("state.settings", self.wv_settings_state_get());
+            }
+        }
         let tab = self.room_join_target(&url);
         Ok(Some(json!({ "tab_id": tab.0, "url": url })))
     }
