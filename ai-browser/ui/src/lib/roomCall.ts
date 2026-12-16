@@ -100,6 +100,10 @@ export interface RoomCallSnapshot {
   localStream: MediaStream | null;
   audioEnabled: boolean;
   videoEnabled: boolean;
+  /** How many cameras this device has; switching is offered when there is more than one. */
+  cameraCount: number;
+  /** Which way the camera in use faces, when the device says ('user' is the front camera). */
+  facingMode: 'user' | 'environment' | null;
   /** Set when the camera/microphone could not be opened; the call continues receive-only. */
   mediaIssue: MediaIssue;
   participants: RoomParticipant[];
@@ -209,6 +213,8 @@ export const initialSnapshot: RoomCallSnapshot = {
   localStream: null,
   audioEnabled: true,
   videoEnabled: true,
+  cameraCount: 0,
+  facingMode: null,
   mediaIssue: null,
   participants: [],
   messages: [],
@@ -228,6 +234,8 @@ export class RoomCall {
   /** Bumped on every join/leave so stale async work can tell it has been superseded. */
   private generation = 0;
   private messageSeq = 0;
+  private switchingCamera = false;
+  private readonly onDeviceChange = () => void this.countCameras();
 
   constructor(options: RoomCallOptions) {
     this.hubUrl = options.hubUrl;
@@ -272,7 +280,10 @@ export class RoomCall {
         mediaIssue: issue,
         audioEnabled: !!stream?.getAudioTracks().length,
         videoEnabled: !!stream?.getVideoTracks().length,
+        facingMode: facingOf(stream?.getVideoTracks()[0]),
       });
+      navigator.mediaDevices?.addEventListener?.('devicechange', this.onDeviceChange);
+      await this.countCameras();
 
       await this.connectHub();
       if (generation !== this.generation) return;
@@ -295,6 +306,66 @@ export class RoomCall {
 
   setVideoEnabled(enabled: boolean): void {
     this.setTrackEnabled('video', enabled);
+  }
+
+  /**
+   * Move to the next camera: front ↔ back on a phone, else the next camera in the list.
+   * The new picture replaces the old one on every connection; no renegotiation is needed.
+   * Returns false when there is no other camera or it could not be opened.
+   */
+  async switchCamera(): Promise<boolean> {
+    const stream = this.snapshot.localStream;
+    const old = stream?.getVideoTracks()[0];
+    if (!stream || !old || this.switchingCamera || this.snapshot.cameraCount < 2) return false;
+    this.switchingCamera = true;
+    const generation = this.generation;
+    const oldId = old.getSettings().deviceId;
+    const facing = facingOf(old);
+    try {
+      const cameras = await listCameras();
+      const next = cameras[(cameras.findIndex((c) => c.deviceId === oldId) + 1) % cameras.length];
+      const attempts: MediaTrackConstraints[] = [];
+      if (facing) attempts.push({ facingMode: { exact: facing === 'user' ? 'environment' : 'user' } });
+      if (next?.deviceId && next.deviceId !== oldId) attempts.push({ deviceId: { exact: next.deviceId } });
+      // Many phones cannot open two cameras at once, so let go of the current one first.
+      old.stop();
+      let track: MediaStreamTrack | null = null;
+      for (const video of attempts) {
+        track = await navigator.mediaDevices
+          .getUserMedia({ audio: false, video })
+          .then((s) => s.getVideoTracks()[0] ?? null)
+          .catch(() => null);
+        if (track && track.getSettings().deviceId !== oldId) break;
+        track?.stop();
+        track = null;
+      }
+      const switched = !!track;
+      if (!track) {
+        // Fall back to the camera we had.
+        track = await navigator.mediaDevices
+          .getUserMedia({ audio: false, video: oldId ? { deviceId: { exact: oldId } } : true })
+          .then((s) => s.getVideoTracks()[0] ?? null)
+          .catch(() => null);
+      }
+      if (generation !== this.generation || this.snapshot.localStream !== stream) {
+        track?.stop();
+        return false;
+      }
+      if (track) track.enabled = this.snapshot.videoEnabled;
+      const tracks = [...stream.getAudioTracks(), ...(track ? [track] : [])];
+      this.update({ localStream: new MediaStream(tracks), facingMode: facingOf(track ?? undefined), ...(track ? {} : { videoEnabled: false }) });
+      for (const entry of this.peers.values()) if (entry.pc) this.attachLocalTracks(entry.pc);
+      if (!track) for (const id of this.peers.keys()) void this.sendMediaState(id);
+      return switched;
+    } finally {
+      this.switchingCamera = false;
+    }
+  }
+
+  private async countCameras() {
+    const generation = this.generation;
+    const cameraCount = (await listCameras()).length;
+    if (generation === this.generation && this.snapshot.status !== 'idle') this.update({ cameraCount });
   }
 
   /**
@@ -595,6 +666,7 @@ export class RoomCall {
     this.joinArgs = null;
     this.closeAllPeers();
     stopStream(this.snapshot.localStream);
+    navigator.mediaDevices?.removeEventListener?.('devicechange', this.onDeviceChange);
     this.update({ ...initialSnapshot, endedReason: reason });
     if (!hub) return;
     // Say goodbye explicitly so the others drop us at once, whatever happens to the socket.
@@ -643,4 +715,17 @@ async function openLocalMedia(audio: boolean, video: boolean): Promise<{ stream:
 
 function stopStream(stream: MediaStream | null | undefined) {
   stream?.getTracks().forEach((t) => t.stop());
+}
+
+async function listCameras(): Promise<MediaDeviceInfo[]> {
+  try {
+    return (await navigator.mediaDevices?.enumerateDevices?.() ?? []).filter((d) => d.kind === 'videoinput');
+  } catch {
+    return [];
+  }
+}
+
+function facingOf(track: MediaStreamTrack | undefined): 'user' | 'environment' | null {
+  const facing = track?.getSettings?.().facingMode;
+  return facing === 'user' || facing === 'environment' ? facing : null;
 }

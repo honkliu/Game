@@ -153,7 +153,7 @@ During the call:
 
 - The three icons at the top right (**Equal**, **Speaker**, **Single**) switch the layout: everyone the same size, one person large with the others small, or only one person (the others are hidden but still heard). Click a person to show them large; click the large one to move to the next person.
 - The chat icon at the bottom opens the chat, which sends text to everyone in the call; a red number counts unread messages. It is not part of River's AI and nothing is saved: the text is gone when the call ends.
-- The microphone and camera icons at the bottom turn them off and on (red means off); the red phone leaves. Leaving puts back the page the call replaced.
+- The microphone and camera icons at the bottom turn them off and on (red means off). With more than one camera, the switch camera icon next to them moves to the other camera (front and back on a phone). The red phone leaves. Leaving puts back the page the call replaced.
 - Each person's name shows **Direct** when the media goes straight between you, or **Relay** when it goes through the relay server because a direct path could not be made.
 
 The token is optional (up to 4 letters or digits). A room that was created with a token refuses anyone with a different one. Calls are peer to peer; the room server only introduces the participants. You can change it in **Settings > General > Room calls**. KanKan users can join the same rooms from KanKan's chat header.

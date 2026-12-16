@@ -197,6 +197,17 @@ it('shows whether each person is connected directly or through the relay', async
   expect(host.textContent).not.toMatch(/k9|Creator|创建人/);
 });
 
+it('offers to switch camera only when there is more than one', async () => {
+  await openPage('#room=abc123');
+  const localStream = { getVideoTracks: () => [{}], getAudioTracks: () => [{}], getTracks: () => [] } as unknown as MediaStream;
+  const switchCamera = vi.spyOn(RoomCall.prototype, 'switchCamera').mockResolvedValue(true);
+  await act(() => { roomCallState.value = inCall({ localStream, cameraCount: 1 }); });
+  expect($('room-call-switch-camera')).toBeNull();
+  await act(() => { roomCallState.value = inCall({ localStream, cameraCount: 2 }); });
+  await click($('room-call-switch-camera'));
+  expect(switchCamera).toHaveBeenCalledOnce();
+});
+
 it('saves the room server from Browser preferences', async () => {
   const { BrowserPreferences } = await import('../src/components/BrowserPreferences');
   const settings = { search_template: '', room_server: 'https://talko.example', download_dir: '' } as never;
