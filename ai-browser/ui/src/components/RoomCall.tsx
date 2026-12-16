@@ -28,8 +28,8 @@ const STRINGS = {
   waiting: ['Waiting for others to join this room…', '等待其他人加入此房间…'],
   connecting: ['Connecting…', '连接中…'],
   reconnecting: ['Reconnecting…', '重新连接中…'],
-  direct: ['Direct connected', '直连'],
-  relay: ['Network relayed', '网络中继'],
+  direct: ['Direct', '直连'],
+  relay: ['Relay', '转继'],
   directHint: ['Video and sound go straight between you and this person.', '视频和声音在你和对方之间直接传输。'],
   relayHint: ['Video and sound go through the relay server, because a direct connection was not possible.', '无法直连，视频和声音经由中继服务器传输。'],
   mute: ['Mute', '静音'],
@@ -277,7 +277,7 @@ function Chat({ call }: { call: RoomCall }) {
         {s.messages.map((m) => (
           <div key={m.id} class={`room-chat-msg${m.self ? ' is-self' : ''}`} data-testid="room-chat-message" data-self={String(m.self)}>
             <div class="room-chat-meta">
-              <span class="room-chat-name">{m.self ? t('you') : m.name}</span>
+              <span class="room-chat-name">{m.name}</span>
               <span class="room-muted">{new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
             </div>
             <div class="room-chat-text">{m.text}</div>

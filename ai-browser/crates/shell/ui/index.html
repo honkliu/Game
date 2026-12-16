@@ -97,9 +97,9 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3-3m-3 3L5 7M3 13h10" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span id="download-badge" class="badge" hidden>0</span>
       </button>
-      <form id="room-join" class="room-join" autocomplete="off" title="Room call: type room/token (e.g. 12345/12) like the others, or leave it empty to create a room">
-        <input id="room-code" class="room-input" type="text" inputmode="latin" spellcheck="false" aria-label="Room/token" placeholder="Room/token" />
-        <input id="room-name" class="room-input room-name" type="text" spellcheck="false" maxlength="40" aria-label="Your name" placeholder="Name" />
+      <form id="room-join" class="room-join" autocomplete="off">
+        <input id="room-code" class="room-input" type="text" inputmode="latin" spellcheck="false" aria-label="Room/token" placeholder="Room/token" title="e.g. rm123/book (token: at most 4)" />
+        <input id="room-name" class="room-input room-name" type="text" spellcheck="false" maxlength="40" aria-label="Your name" placeholder="Name" title="e.g. Alice" />
         <button id="room-join-btn" type="submit" class="room-join-btn" title="Join" aria-label="Join">
           <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="9" height="8" rx="1.5" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="m10.5 7 4-2.2v6.4l-4-2.2z" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linejoin="round"/></svg>
         </button>

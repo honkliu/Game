@@ -163,6 +163,7 @@ process.exitCode = await run([
         const msgs = await chatTexts(river);
         return msgs.length === 2 && msgs[0].startsWith('true:') && msgs[1].startsWith('false:') && msgs[1].includes('你好 River');
       });
+      assert.match((await chatTexts(river))[0], /^true:小明/, 'own messages show our name, not "You"');
 
       // Layouts: one large; single (KanKan hidden but still playing).
       await river.locator('[data-testid="room-layout-speaker"]').click();

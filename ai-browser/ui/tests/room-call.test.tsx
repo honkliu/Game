@@ -167,6 +167,7 @@ it('shows messages, and counts unread ones while the chat is closed', async () =
   await act(() => { roomCallState.value = inCall({ participants: [peer('a', 'Alice')], messages: [msg(1, true, 'hello')] }); });
   await click($('room-chat-toggle'));
   expect($$('[data-testid="room-chat-message"]').map((m) => m.dataset.self)).toEqual(['true']);
+  expect($$('.room-chat-name').map((n) => n.textContent)).toEqual(['River-test']);
 
   await click($('room-chat-toggle'));
   expect($('room-chat')).toBeNull();
@@ -189,8 +190,8 @@ it('shows whether each person is connected directly or through the relay', async
   await openPage('#room=abc123&token=k9');
   await act(() => { roomCallState.value = inCall({ token: 'k9', isCreator: true, participants: [{ ...peer('a'), route: 'direct' }, { ...peer('b'), route: 'relay' }, { ...peer('c'), connectionState: 'connecting', route: null }] }); });
   const route = (id: string) => host.querySelector(`[data-peer-id="${id}"]`)!.querySelector('[data-testid="room-call-route"]')?.textContent ?? null;
-  expect(route('a')).toMatch(/Direct connected|直连/);
-  expect(route('b')).toMatch(/Network relayed|网络中继/);
+  expect(route('a')).toMatch(/^(Direct|直连)$/);
+  expect(route('b')).toMatch(/^(Relay|转继)$/);
   expect(route('c')).toBeNull();
   // Neither the token nor who created the room is shown.
   expect(host.textContent).not.toMatch(/k9|Creator|创建人/);

@@ -1125,7 +1125,7 @@ import { bridge } from './sidebar/mcp.js';
     name.setAttribute('aria-label', zh ? '你的名字' : 'Your name');
     join.title = zh ? '加入' : 'Join';
     join.setAttribute('aria-label', join.title);
-    if (zh) form.title = '房间通话：输入和对方相同的 房间号/口令（如 12345/12）；留空则创建新房间';
+    if (zh) { code.title = '例：rm123/book（口令最多 4 位）'; name.title = '例：小明'; }
     // Lowercase letters and digits, at most one "/" between the room (≤6) and the token (≤4).
     const split = (text) => {
       const lower = text.toLowerCase();
