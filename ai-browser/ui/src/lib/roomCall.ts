@@ -46,6 +46,10 @@ export type RoomCallErrorCode =
   | 'connection-failed'
   | 'connection-lost';
 
+/** Why inviting the AI room agent failed. */
+export type RoomAgentErrorCode = 'agent-unavailable' | 'agent-busy' | 'agent-failed' | 'full';
+const AGENT_ERRORS: ReadonlySet<string> = new Set(['agent-unavailable', 'agent-busy', 'agent-failed', 'full']);
+
 export class RoomCallError extends Error {
   constructor(public readonly code: RoomCallErrorCode, message?: string) {
     super(message ?? code);
@@ -59,6 +63,8 @@ export interface RoomParticipant {
   id: string;
   name: string;
   isCreator: boolean;
+  /** KanKan's AI room agent: it listens and posts to the chat, but sends no media. */
+  isAgent: boolean;
   stream: MediaStream;
   connectionState: RTCPeerConnectionState | 'new';
   /** How the connected media flows; `null` until known. */
@@ -120,6 +126,10 @@ export interface RoomChatMessage {
   text: string;
   at: number;
   self: boolean;
+  /** A live message: later messages from the same sender with this key rewrite it in place. */
+  key?: string;
+  /** Still being written (e.g. a translation while the person is speaking). */
+  partial?: boolean;
 }
 
 export const MAX_CHAT_TEXT = 2000;
@@ -182,7 +192,7 @@ interface JoinResult {
   roomId: string;
   selfId: string | null;
   isCreator: boolean;
-  peers: Array<{ id: string; name: string; isCreator: boolean }>;
+  peers: Array<{ id: string; name: string; isCreator: boolean; isAgent?: boolean }>;
   /** TURN relays with this member's time-limited credentials. Absent on servers without TURN. */
   iceServers?: RTCIceServer[] | null;
 }
@@ -300,6 +310,22 @@ export class RoomCall {
     await this.teardown(null);
   }
 
+  /**
+   * Asks the server to bring its AI room agent into this room. Resolves once the agent has joined
+   * (it then connects to us like any newcomer); returns an error code if it could not come.
+   */
+  async inviteAgent(): Promise<RoomAgentErrorCode | null> {
+    const hub = this.hub;
+    if (!hub || this.snapshot.status !== 'joined') return 'agent-failed';
+    try {
+      const error = await hub.invoke<string | null>('InviteAgent');
+      if (!error) return null;
+      return (AGENT_ERRORS.has(error) ? error : 'agent-failed') as RoomAgentErrorCode;
+    } catch {
+      return 'agent-failed';
+    }
+  }
+
   setAudioEnabled(enabled: boolean): void {
     this.setTrackEnabled('audio', enabled);
   }
@@ -390,8 +416,18 @@ export class RoomCall {
     return sent;
   }
 
-  private addMessage(fromId: string | null, name: string, text: string, self: boolean) {
-    const message: RoomChatMessage = { id: ++this.messageSeq, fromId, name, text, at: Date.now(), self };
+  private addMessage(fromId: string | null, name: string, text: string, self: boolean, live?: { key: string; partial: boolean }) {
+    if (live) {
+      const messages = this.snapshot.messages;
+      const index = messages.findIndex((m) => m.key === live.key && m.fromId === fromId);
+      const current = messages[index];
+      if (current) {
+        const updated = { ...current, text, partial: live.partial };
+        this.update({ messages: [...messages.slice(0, index), updated, ...messages.slice(index + 1)] });
+        return;
+      }
+    }
+    const message: RoomChatMessage = { id: ++this.messageSeq, fromId, name, text, at: Date.now(), self, ...(live && { key: live.key, partial: live.partial }) };
     this.update({ messages: [...this.snapshot.messages, message].slice(-MAX_CHAT_MESSAGES) });
   }
 
@@ -413,9 +449,9 @@ export class RoomCall {
       .configureLogging(signalR.LogLevel.Warning);
     const hub = builder.build();
 
-    hub.on('PeerJoined', (peer: { id: string; name: string; isCreator: boolean }) => {
+    hub.on('PeerJoined', (peer: { id: string; name: string; isCreator: boolean; isAgent?: boolean }) => {
       if (hub !== this.hub) return;
-      this.ensurePeer(peer.id, peer.name, peer.isCreator, false);
+      this.ensurePeer(peer.id, peer.name, peer.isCreator, !!peer.isAgent, false);
     });
     hub.on('PeerLeft', (peerId: string) => {
       if (hub !== this.hub) return;
@@ -462,12 +498,12 @@ export class RoomCall {
     this.serverIceServers = result.iceServers ?? [];
     this.update({ status: 'joined', roomId: result.roomId, selfId: result.selfId, isCreator: result.isCreator });
     for (const peer of result.peers) {
-      this.ensurePeer(peer.id, peer.name, peer.isCreator, true);
+      this.ensurePeer(peer.id, peer.name, peer.isCreator, !!peer.isAgent, true);
       this.enqueue(peer.id, () => this.sendOffer(peer.id, false));
     }
   }
 
-  private ensurePeer(id: string, name: string, isCreator: boolean, initiator: boolean): PeerEntry {
+  private ensurePeer(id: string, name: string, isCreator: boolean, isAgent: boolean, initiator: boolean): PeerEntry {
     let entry = this.peers.get(id);
     if (!entry) {
       entry = {
@@ -475,6 +511,7 @@ export class RoomCall {
           id,
           name,
           isCreator,
+          isAgent,
           stream: new MediaStream(),
           connectionState: 'new',
           route: null,
@@ -548,10 +585,11 @@ export class RoomCall {
       } catch {
         return;
       }
-      const message = data as { type?: unknown; text?: unknown };
+      const message = data as { type?: unknown; text?: unknown; key?: unknown; partial?: unknown };
       if (message?.type !== 'chat' || typeof message.text !== 'string') return;
       const text = message.text.trim().slice(0, MAX_CHAT_TEXT);
-      if (text) this.addMessage(peerId, entry.info.name, text, false);
+      const live = typeof message.key === 'string' && message.key.length <= 200 ? { key: message.key, partial: message.partial === true } : undefined;
+      if (text) this.addMessage(peerId, entry.info.name, text, false, live);
     };
     entry.chat = chat;
     return pc;

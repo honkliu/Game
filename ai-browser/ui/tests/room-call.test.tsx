@@ -32,7 +32,7 @@ const $$ = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)];
 const click = (el: Element | null) => act(() => (el as HTMLElement).click());
 
 const peer = (id: string, name = id): RoomParticipant => ({
-  id, name, isCreator: false, stream: null as unknown as MediaStream, connectionState: 'connected', route: null, audioEnabled: true, videoEnabled: true,
+  id, name, isCreator: false, isAgent: false, stream: null as unknown as MediaStream, connectionState: 'connected', route: null, audioEnabled: true, videoEnabled: true,
 });
 
 const inCall = (patch: Partial<RoomCallSnapshot> = {}): RoomCallSnapshot => ({
@@ -195,6 +195,32 @@ it('shows whether each person is connected directly or through the relay', async
   expect(route('c')).toBeNull();
   // Neither the token nor who created the room is shown.
   expect(host.textContent).not.toMatch(/k9|Creator|创建人/);
+});
+
+it('invites the AI agent: says why it could not come, then opens the chat when it does', async () => {
+  await openPage('#room=abc123');
+  const invite = vi.spyOn(RoomCall.prototype, 'inviteAgent').mockResolvedValueOnce('agent-busy').mockResolvedValue(null);
+  await act(() => { roomCallState.value = inCall({ participants: [peer('a', 'Alice')] }); });
+
+  await click($('room-call-invite-agent'));
+  await vi.waitFor(() => expect($('room-call-agent-error')?.textContent).toMatch(/busy|忙碌/));
+  expect($('room-chat')).toBeNull();
+
+  await click($('room-call-invite-agent'));
+  await vi.waitFor(() => expect($('room-chat')).not.toBeNull());
+  expect($('room-call-agent-error')).toBeNull();
+  expect(invite).toHaveBeenCalledTimes(2);
+
+  // Once it is here: its own tile (no camera, no mute mark), no second invite, and its live line is marked.
+  const agent = { ...peer('ai', 'AI 助手'), isAgent: true, audioEnabled: false, videoEnabled: false };
+  const live = { id: 1, fromId: 'ai', name: 'AI 助手', text: 'Alice：Hello', at: 0, self: false, key: 'seg-1', partial: true };
+  await act(() => { roomCallState.value = inCall({ participants: [peer('a', 'Alice'), agent], messages: [live] }); });
+  const tile = host.querySelector<HTMLElement>('[data-peer-id="ai"]')!;
+  expect(tile.dataset.agent).toBe('true');
+  expect(tile.querySelector('[data-testid="room-call-agent-avatar"]')).not.toBeNull();
+  expect(tile.querySelector('[data-testid="tile-muted"]')).toBeNull();
+  expect($<HTMLButtonElement>('room-call-invite-agent')!.disabled).toBe(true);
+  expect($('room-chat-message')!.dataset.partial).toBe('true');
 });
 
 it('offers to switch camera only when there is more than one', async () => {

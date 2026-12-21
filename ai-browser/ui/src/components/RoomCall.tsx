@@ -13,6 +13,7 @@ import {
   fitGrid,
   generateRoomId,
   mainTile,
+  type RoomAgentErrorCode,
   type RoomCallErrorCode,
   type RoomLayout,
   type RoomRoute,
@@ -57,7 +58,16 @@ const STRINGS = {
   mediaDenied: ['Camera/microphone permission was denied. You can still see and hear others.', '摄像头/麦克风权限被拒绝，你仍然可以看到和听到其他人。'],
   mediaUnavailable: ['Camera or microphone unavailable (another app may be using it). You can still see and hear others.', '摄像头或麦克风不可用（可能被其他应用占用），你仍然可以看到和听到其他人。'],
   badRoom: ['This call link has no valid room id.', '此通话链接没有有效的房间号。'],
+  inviteAgent: ['Invite the AI assistant (live translation)', '邀请 AI 助手（同声翻译）'],
+  agentJoined: ['The AI assistant is in the call; type /help in the chat', 'AI 助手已在通话中，在聊天中输入 /help 查看用法'],
 } as const;
+
+const AGENT_ERRORS: Record<RoomAgentErrorCode, readonly [string, string]> = {
+  'agent-unavailable': ['The AI assistant is not set up on this server.', '服务器未配置 AI 助手。'],
+  'agent-busy': ['The AI assistant is busy in other calls. Try again later.', 'AI 助手正在其他通话中忙碌，请稍后再试。'],
+  'agent-failed': ['The AI assistant could not join the call.', 'AI 助手未能加入通话。'],
+  full: ['The room is full; the AI assistant cannot join.', '房间已满，AI 助手无法加入。'],
+};
 
 const ERRORS: Record<RoomCallErrorCode, readonly [string, string]> = {
   'invalid-room': ['Room id must be 5–6 lowercase letters or digits.', '房间号必须是 5–6 位小写字母或数字。'],
@@ -99,6 +109,7 @@ const ICONS = {
   chat: 'M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zM6 9h12v2H6V9zm8 5H6v-2h8v2zm4-6H6V6h12v2z',
   callEnd: 'M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08c-.18-.17-.29-.42-.29-.7 0-.28.11-.53.29-.71C3.34 8.78 7.46 7 12 7s8.66 1.78 11.71 4.67c.18.18.29.43.29.71 0 .28-.11.53-.29.71l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28-.79-.74-1.69-1.36-2.67-1.85-.33-.16-.56-.5-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z',
   send: 'M2.01 21 23 12 2.01 3 2 10l15 2-15 2z',
+  agent: 'm19 9 1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z',
 } as const;
 
 function Icon({ name, size = 24 }: { name: keyof typeof ICONS; size?: number }) {
@@ -127,6 +138,8 @@ interface TileModel {
   name: string;
   stream: MediaStream | null;
   self: boolean;
+  /** KanKan's AI room agent: it only listens and writes in the chat. */
+  agent?: boolean;
   audio: boolean;
   video: boolean;
   connectionState?: string;
@@ -138,10 +151,11 @@ function Tile({ tile, role, hint, onClick }: { tile: TileModel; role: 'grid' | '
   const route = !connecting && tile.route ? tile.route : null;
   return (
     <div
-      class={`room-tile is-${role}`}
+      class={`room-tile is-${role}${tile.agent ? ' is-agent' : ''}`}
       data-testid={tile.testId}
       data-peer-id={tile.peerId}
       data-name={tile.name}
+      data-agent={tile.agent ? 'true' : undefined}
       data-role={role}
       data-connection-state={tile.connectionState}
       data-route={route ?? undefined}
@@ -151,9 +165,15 @@ function Tile({ tile, role, hint, onClick }: { tile: TileModel; role: 'grid' | '
       onClick={onClick}
     >
       <Video stream={tile.stream} muted={tile.self} />
-      {!tile.video ? <div class="room-tile-avatar">{tile.name.slice(0, 1).toUpperCase()}</div> : null}
+      {tile.agent ? (
+        <div class="room-tile-avatar is-agent">
+          <span class="room-agent-badge" data-testid="room-call-agent-avatar"><Icon name="agent" size={role === 'thumb' ? 24 : 52} /></span>
+        </div>
+      ) : !tile.video ? (
+        <div class="room-tile-avatar">{tile.name.slice(0, 1).toUpperCase()}</div>
+      ) : null}
       <div class="room-tile-label">
-        {!tile.audio ? <span class="room-tile-muted" data-testid="tile-muted"><Icon name="micOff" size={16} /></span> : null}
+        {!tile.audio && !tile.agent ? <span class="room-tile-muted" data-testid="tile-muted"><Icon name="micOff" size={16} /></span> : null}
         <span class="room-tile-name">{tile.self ? `${tile.name} (${t('you')})` : tile.name}</span>
         {connecting ? <span class="room-tile-connecting">{t('connecting')}</span> : null}
         {route ? (
@@ -207,6 +227,7 @@ function Stage({ layout, setLayout }: { layout: RoomLayout; setLayout: (l: RoomL
       name: p.name,
       stream: p.stream,
       self: false,
+      agent: p.isAgent,
       audio: p.audioEnabled,
       video: p.videoEnabled,
       connectionState: p.connectionState,
@@ -262,7 +283,7 @@ function Chat({ call }: { call: RoomCall }) {
   useEffect(() => {
     const el = list.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [s.messages.length]);
+  }, [s.messages.length, s.messages[s.messages.length - 1]?.text]);
   const send = () => {
     if (!text.trim()) return;
     if (call.sendMessage(text)) {
@@ -277,7 +298,13 @@ function Chat({ call }: { call: RoomCall }) {
       <div class="room-chat-list" ref={list} data-testid="room-chat-list">
         {s.messages.length === 0 ? <div class="room-muted">{t('chatHint')}</div> : null}
         {s.messages.map((m) => (
-          <div key={m.id} class={`room-chat-msg${m.self ? ' is-self' : ''}`} data-testid="room-chat-message" data-self={String(m.self)}>
+          <div
+            key={m.id}
+            class={`room-chat-msg${m.self ? ' is-self' : ''}${m.partial ? ' is-partial' : ''}`}
+            data-testid="room-chat-message"
+            data-self={String(m.self)}
+            data-partial={m.partial ? 'true' : undefined}
+          >
             <div class="room-chat-meta">
               <span class="room-chat-name">{m.name}</span>
               <span class="room-muted">{new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
@@ -321,6 +348,21 @@ function CallView({ call, leave }: { call: RoomCall; leave: () => void }) {
   const issue = s.mediaIssue === 'denied' ? t('mediaDenied') : s.mediaIssue === 'unavailable' ? t('mediaUnavailable') : null;
   const hasAudio = !!s.localStream?.getAudioTracks().length;
   const hasVideo = !!s.localStream?.getVideoTracks().length;
+  const agentPresent = s.participants.some((p) => p.isAgent);
+  const [inviting, setInviting] = useState(false);
+  const [agentError, setAgentError] = useState<RoomAgentErrorCode | null>(null);
+  const inviteAgent = async () => {
+    setInviting(true);
+    setAgentError(null);
+    try {
+      const error = await call.inviteAgent();
+      // The agent's replies and translations arrive in the chat.
+      if (error) setAgentError(error);
+      else setChatOpen(true);
+    } finally {
+      setInviting(false);
+    }
+  };
   return (
     <div class="room-call" data-testid="room-call-window" data-room-id={s.roomId ?? ''} data-status={s.status} data-creator={String(s.isCreator)}>
       <header class="room-call-head">
@@ -345,6 +387,7 @@ function CallView({ call, leave }: { call: RoomCall; leave: () => void }) {
       </header>
       {s.status !== 'joined' ? <div class="room-info">{s.status === 'joining' ? t('connecting') : t('reconnecting')}</div> : null}
       {issue ? <div class="room-note" data-testid="room-call-media-issue">{issue}</div> : null}
+      {agentError ? <div class="room-note" role="alert" data-testid="room-call-agent-error">{AGENT_ERRORS[agentError][zh ? 1 : 0]}</div> : null}
       <div class={`room-body${chatOpen ? ' has-chat' : ''}`}>
         <div class="room-main">
           <Stage layout={layout} setLayout={setLayout} />
@@ -389,6 +432,17 @@ function CallView({ call, leave }: { call: RoomCall; leave: () => void }) {
             <Icon name="cameraSwitch" />
           </button>
         ) : null}
+        <button
+          type="button"
+          class={`room-icon-btn${agentPresent ? ' is-primary' : ''}`}
+          data-testid="room-call-invite-agent"
+          disabled={inviting || agentPresent || s.status !== 'joined'}
+          title={agentPresent ? t('agentJoined') : t('inviteAgent')}
+          aria-label={t('inviteAgent')}
+          onClick={() => void inviteAgent()}
+        >
+          <Icon name="agent" />
+        </button>
         <button
           type="button"
           class={`room-icon-btn${chatOpen ? ' is-primary' : ''}`}
