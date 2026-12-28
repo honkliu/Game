@@ -3,10 +3,9 @@
 // can text everyone else. Signaling goes through the configured room server; media and text
 // flow peer to peer. Nothing is kept: the text is gone when the call ends.
 
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import {
   MAX_CHAT_TEXT,
-  ROOM_LAYOUTS,
   RoomCall,
   RoomCallError,
   SELF_TILE,
@@ -26,7 +25,6 @@ const STRINGS = {
   title: ['Room', '房间'],
   you: ['You', '我'],
   joining: ['Joining…', '加入中…'],
-  waiting: ['Waiting for others to join this room…', '等待其他人加入此房间…'],
   connecting: ['Connecting…', '连接中…'],
   reconnecting: ['Reconnecting…', '重新连接中…'],
   direct: ['Direct', '直连'],
@@ -41,15 +39,10 @@ const STRINGS = {
   leave: ['Leave', '离开'],
   close: ['Close', '关闭'],
   rejoin: ['Rejoin', '重新加入'],
-  layout: ['Layout', '布局'],
-  grid: ['Equal', '平铺'],
+  grid: ['Gallery', '画廊'],
   speaker: ['Speaker', '主讲'],
   solo: ['Single', '单人'],
-  gridHint: ['Everyone the same size', '所有人同样大小'],
-  speakerHint: ['One large, the others small', '一人大画面，其他人小画面'],
-  soloHint: ['Only one person; the others are hidden but still heard', '只显示一人，其他人隐藏（仍能听到）'],
-  pinHint: ['Click to show this person large', '点击放大此人'],
-  nextHint: ['Click to show the next person', '点击切换到下一人'],
+  selfMuted: ['Your microphone is off', '你的麦克风已关闭'],
   chat: ['Chat', '聊天'],
   chatHint: ['Messages are only for this call and are not saved.', '消息只在本次通话中显示，不会保存。'],
   chatPlaceholder: ['Message everyone…', '发消息给所有人…'],
@@ -100,7 +93,6 @@ export function displayName(): string {
 const ICONS = {
   grid: 'M3 3v8h8V3H3zm6 6H5V5h4v4zm-6 4v8h8v-8H3zm6 6H5v-4h4v4zm4-16v8h8V3h-8zm6 6h-4V5h4v4zm-6 4v8h8v-8h-8zm6 6h-4v-4h4v4z',
   speaker: 'M16 20H2V4h14v16zm2-12h4V4h-4v4zm0 12h4v-4h-4v4zm0-6h4v-4h-4v4z',
-  solo: 'M18 4H6c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H6V6h12v12z',
   mic: 'M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z',
   micOff: 'M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3 3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z',
   videocam: 'M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z',
@@ -146,11 +138,43 @@ interface TileModel {
   route?: RoomRoute | null;
 }
 
-function Tile({ tile, role, hint, onClick }: { tile: TileModel; role: 'grid' | 'main' | 'thumb' | 'hidden'; hint: string; onClick: () => void }) {
+type TileRole = 'grid' | 'main' | 'thumb' | 'hidden';
+
+interface TileProps {
+  tile: TileModel;
+  role: TileRole;
+  /** The large tile shows its name only with the controls (or when something needs attention). */
+  showLabel?: boolean;
+  /** Longest side of a small picture. */
+  thumbSize?: number;
+  onClick?: (e: MouseEvent) => void;
+  onDblClick?: () => void;
+}
+
+function Tile({ tile, role, showLabel = true, thumbSize = 160, onClick, onDblClick }: TileProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [aspect, setAspect] = useState(4 / 3);
+  // A small picture takes the camera's own shape (which changes when a phone is turned), so nothing is cut off.
+  useEffect(() => {
+    const video = ref.current?.querySelector('video');
+    if (!video) return;
+    const update = () => {
+      if (video.videoWidth && video.videoHeight) setAspect(video.videoWidth / video.videoHeight);
+    };
+    update();
+    video.addEventListener('loadedmetadata', update);
+    video.addEventListener('resize', update);
+    return () => {
+      video.removeEventListener('loadedmetadata', update);
+      video.removeEventListener('resize', update);
+    };
+  }, []);
   const connecting = tile.connectionState !== undefined && tile.connectionState !== 'connected';
   const route = !connecting && tile.route ? tile.route : null;
+  const labelShown = role !== 'main' || showLabel || connecting || (!tile.audio && !tile.agent);
   return (
     <div
+      ref={ref}
       class={`room-tile is-${role}${tile.agent ? ' is-agent' : ''}`}
       data-testid={tile.testId}
       data-peer-id={tile.peerId}
@@ -161,8 +185,9 @@ function Tile({ tile, role, hint, onClick }: { tile: TileModel; role: 'grid' | '
       data-route={route ?? undefined}
       data-audio={tile.audio ? 'on' : 'off'}
       data-video={tile.video ? 'on' : 'off'}
-      title={hint}
+      style={role === 'thumb' ? { width: `${Math.round(thumbSize * Math.min(1, aspect))}px`, height: `${Math.round(thumbSize * Math.min(1, 1 / aspect))}px` } : {}}
       onClick={onClick}
+      onDblClick={onDblClick}
     >
       <Video stream={tile.stream} muted={tile.self} />
       {tile.agent ? (
@@ -172,7 +197,7 @@ function Tile({ tile, role, hint, onClick }: { tile: TileModel; role: 'grid' | '
       ) : !tile.video ? (
         <div class="room-tile-avatar">{tile.name.slice(0, 1).toUpperCase()}</div>
       ) : null}
-      <div class="room-tile-label">
+      <div class={`room-tile-label${labelShown ? '' : ' is-faded'}`}>
         {!tile.audio && !tile.agent ? <span class="room-tile-muted" data-testid="tile-muted"><Icon name="micOff" size={16} /></span> : null}
         <span class="room-tile-name">{tile.self ? `${tile.name} (${t('you')})` : tile.name}</span>
         {connecting ? <span class="room-tile-connecting">{t('connecting')}</span> : null}
@@ -186,7 +211,7 @@ function Tile({ tile, role, hint, onClick }: { tile: TileModel; role: 'grid' | '
   );
 }
 
-const GRID_GAP = 6;
+const GRID_GAP = 8;
 
 /** The content size of an element, kept up to date. */
 function useBoxSize<T extends HTMLElement>(): [{ current: T | null }, { width: number; height: number }] {
@@ -206,7 +231,7 @@ function useBoxSize<T extends HTMLElement>(): [{ current: T | null }, { width: n
   return [ref, size];
 }
 
-function Stage({ layout, setLayout }: { layout: RoomLayout; setLayout: (l: RoomLayout) => void }) {
+function Stage({ layout, setLayout, showLabel, thumbSize }: { layout: RoomLayout; setLayout: (l: RoomLayout) => void; showLabel: boolean; thumbSize: number }) {
   const s = roomCallState.value;
   const [pinned, setPinned] = useState<string | null>(null);
   const [boxRef, box] = useBoxSize<HTMLDivElement>();
@@ -235,10 +260,6 @@ function Stage({ layout, setLayout }: { layout: RoomLayout; setLayout: (l: RoomL
     })),
   ];
   const main = mainTile(s.participants.map((p) => p.id), pinned);
-  const next = () => {
-    const keys = tiles.map((x) => x.key);
-    setPinned(keys[(keys.indexOf(main) + 1) % keys.length] ?? null);
-  };
 
   if (layout === 'grid') {
     // Tiles keep the camera's shape and are as large as fits, so no face is cut off.
@@ -253,7 +274,7 @@ function Stage({ layout, setLayout }: { layout: RoomLayout; setLayout: (l: RoomL
         style={sized ? { gridTemplateColumns: `repeat(${fit.cols}, ${fit.tileWidth}px)`, gridAutoRows: `${fit.tileHeight}px` } : undefined}
       >
         {tiles.map((tile) => (
-          <Tile key={tile.key} tile={tile} role="grid" hint={t('pinHint')} onClick={() => { setPinned(tile.key); setLayout('speaker'); }} />
+          <Tile key={tile.key} tile={tile} role="grid" onDblClick={() => { setPinned(tile.key); setLayout('speaker'); }} />
         ))}
       </div>
     );
@@ -262,13 +283,17 @@ function Stage({ layout, setLayout }: { layout: RoomLayout; setLayout: (l: RoomL
   const others = tiles.filter((x) => x !== mainModel);
   return (
     <div class={`room-tiles is-${layout}`} data-layout={layout}>
-      <div class="room-stage">
-        <Tile key={mainModel.key} tile={mainModel} role="main" hint={tiles.length > 1 ? t('nextHint') : ''} onClick={next} />
-      </div>
-      {/* Hidden tiles stay mounted so everyone is still heard in the single layout. */}
+      <Tile key={mainModel.key} tile={mainModel} role="main" showLabel={showLabel} />
+      {/* Hidden tiles stay mounted so everyone is still heard when only one person is shown. */}
       <div class={`room-strip${layout === 'solo' || !others.length ? ' is-hidden' : ''}`}>
         {others.map((tile) => (
-          <Tile key={tile.key} tile={tile} role={layout === 'solo' ? 'hidden' : 'thumb'} hint={t('pinHint')} onClick={() => setPinned(tile.key)} />
+          <Tile
+            key={tile.key}
+            tile={tile}
+            role={layout === 'solo' ? 'hidden' : 'thumb'}
+            thumbSize={thumbSize}
+            onClick={(e) => { e.stopPropagation(); setPinned(tile.key); }}
+          />
         ))}
       </div>
     </div>
@@ -335,22 +360,103 @@ function Chat({ call }: { call: RoomCall }) {
   );
 }
 
+/** How long an incoming message shows over the video while the chat is closed. */
+const FLASH_MS = 4000;
+/** The controls fade out this long after the last tap or mouse move. */
+const CONTROLS_MS = 4000;
+const AGENT_ERROR_MS = 6000;
+
+/** Floating controls: a tap or a mouse move shows them, and they fade out when left alone. */
+function useControls(held: boolean) {
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const pointerType = useRef('mouse');
+  const timer = useRef(0);
+  const [awake, setAwake] = useState(true);
+  const shown = held || awake;
+  const wake = useCallback(() => {
+    const inUse = () =>
+      overlayRef.current?.querySelector(pointerType.current === 'mouse' ? '[data-bar]:hover, [data-bar] :focus-visible' : '[data-bar] :focus-visible');
+    const arm = () => {
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => (inUse() ? arm() : setAwake(false)), CONTROLS_MS);
+    };
+    setAwake(true);
+    arm();
+  }, []);
+  useEffect(() => {
+    wake();
+    return () => window.clearTimeout(timer.current);
+  }, [held, wake]);
+  useEffect(() => {
+    // Faded-out buttons cannot take the focus, so Tab brings them back first.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Tab') wake();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [wake]);
+  return {
+    overlayRef,
+    shown,
+    onPointerDown: (e: PointerEvent) => {
+      pointerType.current = e.pointerType;
+      // A tap on the picture is handled as a click, so that it can also hide the controls.
+      if ((e.target as Element).closest('[data-bar]')) wake();
+    },
+    onPointerMove: (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      pointerType.current = 'mouse';
+      wake();
+    },
+    onStageClick: () => {
+      if (pointerType.current !== 'mouse' && shown && !held) {
+        window.clearTimeout(timer.current);
+        setAwake(false);
+      } else {
+        wake();
+      }
+    },
+  };
+}
+
 function CallView({ call, leave }: { call: RoomCall; leave: () => void }) {
   const s = roomCallState.value;
-  const [layout, setLayout] = useState<RoomLayout>('grid');
+  // One person fills the page and the others are small pictures in the corner.
+  const [layout, setLayout] = useState<RoomLayout>('speaker');
   const [chatOpen, setChatOpen] = useState(false);
   const [seen, setSeen] = useState(0);
+  const [flash, setFlash] = useState<number | null>(null);
+  const [videoRef, videoBox] = useBoxSize<HTMLDivElement>();
+  const controls = useControls(s.status !== 'joined');
   const unread = chatOpen ? 0 : s.messages.filter((m) => !m.self && m.id > seen).length;
+  const last = s.messages[s.messages.length - 1];
+  const lastId = last?.id ?? 0;
   useEffect(() => {
-    const last = s.messages[s.messages.length - 1];
-    if (chatOpen && last) setSeen(last.id);
-  }, [chatOpen, s.messages.length]);
+    if (chatOpen) setSeen(lastId);
+  }, [chatOpen, lastId]);
+  // A new message from someone else, not yet read in the chat.
+  const unreadLast = last && !last.self && last.id > seen ? last.id : 0;
+  useEffect(() => {
+    if (chatOpen || !unreadLast) {
+      setFlash(null);
+      return;
+    }
+    setFlash(unreadLast);
+    const timer = window.setTimeout(() => setFlash(null), FLASH_MS);
+    return () => window.clearTimeout(timer);
+  }, [chatOpen, unreadLast]);
+  const flashMessage = flash ? s.messages.find((m) => m.id === flash) : undefined;
   const issue = s.mediaIssue === 'denied' ? t('mediaDenied') : s.mediaIssue === 'unavailable' ? t('mediaUnavailable') : null;
   const hasAudio = !!s.localStream?.getAudioTracks().length;
   const hasVideo = !!s.localStream?.getVideoTracks().length;
   const agentPresent = s.participants.some((p) => p.isAgent);
   const [inviting, setInviting] = useState(false);
   const [agentError, setAgentError] = useState<RoomAgentErrorCode | null>(null);
+  useEffect(() => {
+    if (!agentError) return;
+    const timer = window.setTimeout(() => setAgentError(null), AGENT_ERROR_MS);
+    return () => window.clearTimeout(timer);
+  }, [agentError]);
   const inviteAgent = async () => {
     setInviting(true);
     setAgentError(null);
@@ -363,102 +469,143 @@ function CallView({ call, leave }: { call: RoomCall; leave: () => void }) {
       setInviting(false);
     }
   };
+  // Pressing speaker again hides the small pictures; once more brings them back.
+  const nextSpeaker: RoomLayout = layout === 'speaker' ? 'solo' : 'speaker';
+  const thumbSize = Math.max(110, Math.min(200, videoBox.width * 0.16));
+  const bar = `room-bar${controls.shown ? '' : ' is-faded'}`;
   return (
-    <div class="room-call" data-testid="room-call-window" data-room-id={s.roomId ?? ''} data-status={s.status} data-creator={String(s.isCreator)}>
-      <header class="room-call-head">
-        <strong class="room-call-title" data-testid="room-call-title">{t('title')} {s.roomId}</strong>
-        <span class="bar-fill" />
-        <div class="room-layouts" role="group" aria-label={t('layout')}>
-          {ROOM_LAYOUTS.map((l) => (
+    <div
+      class="room-call room-window"
+      data-testid="room-call-window"
+      data-room-id={s.roomId ?? ''}
+      data-status={s.status}
+      data-creator={String(s.isCreator)}
+      data-controls={controls.shown ? 'shown' : 'hidden'}
+    >
+      <div
+        ref={videoRef}
+        class="room-video"
+        data-testid="room-call-video"
+        onPointerDownCapture={controls.onPointerDown}
+        onPointerMove={controls.onPointerMove}
+      >
+        <div class={`room-stage${controls.shown ? '' : ' is-quiet'}`} data-testid="room-call-stage" onClick={controls.onStageClick}>
+          <Stage layout={layout} setLayout={setLayout} showLabel={controls.shown} thumbSize={thumbSize} />
+        </div>
+        {/* The controls float here, so showing or hiding them never moves or resizes the video. */}
+        <div class="room-overlay" ref={controls.overlayRef}>
+          <header class={`${bar} room-call-head`} data-bar data-testid="room-call-header">
+            <strong class="room-call-title" data-testid="room-call-title">{t('title')} {s.roomId}</strong>
+            <span class="bar-fill" />
+            {s.participants.length ? (
+              <>
+                <button
+                  type="button"
+                  class={`room-icon-btn is-small${layout === 'grid' ? ' is-primary' : ''}`}
+                  data-testid="room-call-grid"
+                  aria-pressed={layout === 'grid'}
+                  aria-label={t('grid')}
+                  title={t('grid')}
+                  onClick={() => setLayout('grid')}
+                >
+                  <Icon name="grid" size={20} />
+                </button>
+                <button
+                  type="button"
+                  class={`room-icon-btn is-small${layout === 'grid' ? '' : ' is-primary'}`}
+                  data-testid="room-call-layout"
+                  aria-label={t(nextSpeaker)}
+                  title={t(nextSpeaker)}
+                  onClick={() => setLayout(nextSpeaker)}
+                >
+                  <Icon name="speaker" size={20} />
+                </button>
+              </>
+            ) : null}
+          </header>
+          {/* Problems stay visible while the bars are hidden. */}
+          <div class="room-notes" style={{ paddingRight: `${thumbSize + 24}px` }}>
+            {s.status !== 'joined' ? <div class="room-pill" role="status">{s.status === 'joining' ? t('connecting') : t('reconnecting')}</div> : null}
+            {issue ? <div class="room-pill is-warning" role="alert" data-testid="room-call-media-issue">{issue}</div> : null}
+            {agentError ? <div class="room-pill is-warning" role="alert" data-testid="room-call-agent-error">{AGENT_ERRORS[agentError][zh ? 1 : 0]}</div> : null}
+          </div>
+          <div class="room-space" />
+          {flashMessage ? (
+            <div class="room-flash" data-testid="room-chat-flash" onClick={() => setChatOpen(true)}>
+              <div class="room-flash-name">{flashMessage.name}</div>
+              <div class="room-flash-text">{flashMessage.text}</div>
+            </div>
+          ) : null}
+          {hasAudio && !s.audioEnabled && !controls.shown ? (
+            <div class="room-self-muted" data-testid="room-call-self-muted" role="img" aria-label={t('selfMuted')}><Icon name="micOff" size={20} /></div>
+          ) : null}
+          <footer class={`${bar} room-controls is-call`} data-bar data-testid="room-call-controls">
             <button
-              key={l}
               type="button"
-              class={`room-layout-btn${layout === l ? ' is-on' : ''}`}
-              data-testid={`room-layout-${l}`}
-              aria-pressed={layout === l}
-              aria-label={t(l)}
-              title={`${t(l)} — ${t(`${l}Hint` as keyof typeof STRINGS)}`}
-              onClick={() => setLayout(l)}
+              class={`room-icon-btn${s.audioEnabled ? '' : ' is-off'}`}
+              data-testid="room-call-toggle-audio"
+              disabled={!hasAudio}
+              aria-pressed={!s.audioEnabled}
+              title={s.audioEnabled ? t('mute') : t('unmute')}
+              aria-label={s.audioEnabled ? t('mute') : t('unmute')}
+              onClick={() => call.setAudioEnabled(!s.audioEnabled)}
             >
-              <Icon name={l} size={20} />
+              <Icon name={s.audioEnabled ? 'mic' : 'micOff'} />
             </button>
-          ))}
+            <button
+              type="button"
+              class={`room-icon-btn${s.videoEnabled ? '' : ' is-off'}`}
+              data-testid="room-call-toggle-video"
+              disabled={!hasVideo}
+              aria-pressed={!s.videoEnabled}
+              title={s.videoEnabled ? t('cameraOff') : t('cameraOn')}
+              aria-label={s.videoEnabled ? t('cameraOff') : t('cameraOn')}
+              onClick={() => call.setVideoEnabled(!s.videoEnabled)}
+            >
+              <Icon name={s.videoEnabled ? 'videocam' : 'videocamOff'} />
+            </button>
+            {hasVideo && s.cameraCount > 1 ? (
+              <button
+                type="button"
+                class="room-icon-btn"
+                data-testid="room-call-switch-camera"
+                title={t('switchCamera')}
+                aria-label={t('switchCamera')}
+                onClick={() => void call.switchCamera()}
+              >
+                <Icon name="cameraSwitch" />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              class={`room-icon-btn${agentPresent ? ' is-primary' : ''}`}
+              data-testid="room-call-invite-agent"
+              disabled={inviting || agentPresent || s.status !== 'joined'}
+              title={agentPresent ? t('agentJoined') : t('inviteAgent')}
+              aria-label={t('inviteAgent')}
+              onClick={() => void inviteAgent()}
+            >
+              <Icon name="agent" />
+            </button>
+            <button
+              type="button"
+              class={`room-icon-btn${chatOpen ? ' is-primary' : ''}`}
+              data-testid="room-chat-toggle"
+              aria-pressed={chatOpen}
+              title={t('chat')}
+              aria-label={t('chat')}
+              onClick={() => setChatOpen(!chatOpen)}
+            >
+              <Icon name="chat" />
+              {unread ? <span class="room-badge" data-testid="room-chat-unread">{unread}</span> : null}
+            </button>
+            <button type="button" class="room-icon-btn is-leave" data-testid="room-call-leave" title={t('leave')} aria-label={t('leave')} onClick={leave}>
+              <Icon name="callEnd" />
+            </button>
+          </footer>
         </div>
-      </header>
-      {s.status !== 'joined' ? <div class="room-info">{s.status === 'joining' ? t('connecting') : t('reconnecting')}</div> : null}
-      {issue ? <div class="room-note" data-testid="room-call-media-issue">{issue}</div> : null}
-      {agentError ? <div class="room-note" role="alert" data-testid="room-call-agent-error">{AGENT_ERRORS[agentError][zh ? 1 : 0]}</div> : null}
-      <div class={`room-body${chatOpen ? ' has-chat' : ''}`}>
-        <div class="room-main">
-          <Stage layout={layout} setLayout={setLayout} />
-          {s.participants.length ? null : <div class="room-muted room-waiting" data-testid="room-call-waiting">{t('waiting')}</div>}
-        </div>
-        {chatOpen ? <Chat call={call} /> : null}
       </div>
-      <footer class="room-controls is-call">
-        <button
-          type="button"
-          class={`room-icon-btn${s.audioEnabled ? '' : ' is-off'}`}
-          data-testid="room-call-toggle-audio"
-          disabled={!hasAudio}
-          aria-pressed={!s.audioEnabled}
-          title={s.audioEnabled ? t('mute') : t('unmute')}
-          aria-label={s.audioEnabled ? t('mute') : t('unmute')}
-          onClick={() => call.setAudioEnabled(!s.audioEnabled)}
-        >
-          <Icon name={s.audioEnabled ? 'mic' : 'micOff'} />
-        </button>
-        <button
-          type="button"
-          class={`room-icon-btn${s.videoEnabled ? '' : ' is-off'}`}
-          data-testid="room-call-toggle-video"
-          disabled={!hasVideo}
-          aria-pressed={!s.videoEnabled}
-          title={s.videoEnabled ? t('cameraOff') : t('cameraOn')}
-          aria-label={s.videoEnabled ? t('cameraOff') : t('cameraOn')}
-          onClick={() => call.setVideoEnabled(!s.videoEnabled)}
-        >
-          <Icon name={s.videoEnabled ? 'videocam' : 'videocamOff'} />
-        </button>
-        {hasVideo && s.cameraCount > 1 ? (
-          <button
-            type="button"
-            class="room-icon-btn"
-            data-testid="room-call-switch-camera"
-            title={t('switchCamera')}
-            aria-label={t('switchCamera')}
-            onClick={() => void call.switchCamera()}
-          >
-            <Icon name="cameraSwitch" />
-          </button>
-        ) : null}
-        <button
-          type="button"
-          class={`room-icon-btn${agentPresent ? ' is-primary' : ''}`}
-          data-testid="room-call-invite-agent"
-          disabled={inviting || agentPresent || s.status !== 'joined'}
-          title={agentPresent ? t('agentJoined') : t('inviteAgent')}
-          aria-label={t('inviteAgent')}
-          onClick={() => void inviteAgent()}
-        >
-          <Icon name="agent" />
-        </button>
-        <button
-          type="button"
-          class={`room-icon-btn${chatOpen ? ' is-primary' : ''}`}
-          data-testid="room-chat-toggle"
-          aria-pressed={chatOpen}
-          title={t('chat')}
-          aria-label={t('chat')}
-          onClick={() => setChatOpen(!chatOpen)}
-        >
-          <Icon name="chat" />
-          {unread ? <span class="room-badge" data-testid="room-chat-unread">{unread}</span> : null}
-        </button>
-        <button type="button" class="room-icon-btn is-leave" data-testid="room-call-leave" title={t('leave')} aria-label={t('leave')} onClick={leave}>
-          <Icon name="callEnd" />
-        </button>
-      </footer>
+      {chatOpen ? <Chat call={call} /> : null}
     </div>
   );
 }

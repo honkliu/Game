@@ -44,6 +44,11 @@ const remoteMediaFlowing = (page, count) => page.evaluate((n) => {
   });
 }, count);
 
+/** The call's controls fade out when idle, so a mouse move brings them back before the click. */
+const press = async (page, id) => {
+  await page.locator('[data-testid="room-call-video"]').dispatchEvent('pointermove', { pointerType: 'mouse' });
+  await page.locator(`[data-testid="${id}"]`).click();
+};
 const chatTexts = (page) => page.locator('[data-testid="room-chat-message"]').evaluateAll((els) =>
   els.map((el) => `${el.getAttribute('data-self')}:${el.textContent}`));
 
@@ -123,7 +128,6 @@ process.exitCode = await run([
       const tab = await activeTab(app);
       assert.equal(tab.url, `native://room?room=${room}&token=zz9`, 'the call took over the current tab');
       assert.equal((await tabs(app)).tabs.length, before, 'no new tab');
-      await river.locator('[data-testid="room-call-waiting"]').waitFor();
       await until('River local camera', () => river.evaluate(() =>
         document.querySelector('[data-testid="room-call-tile-self"] video')?.videoWidth > 0));
 
@@ -143,19 +147,19 @@ process.exitCode = await run([
       assert.doesNotMatch(await river.locator('[data-testid="room-call-window"]').innerText(), /zz9|Creator|创建人/);
 
       // Mute travels both ways.
-      await river.locator('[data-testid="room-call-toggle-audio"]').click();
+      await press(river, 'room-call-toggle-audio');
       await until('River mute seen by KanKan', async () => await attr(kankan, '[data-testid="room-call-tile"]', 'data-audio') === 'off');
-      await river.locator('[data-testid="room-call-toggle-audio"]').click();
-      await kankan.getByTestId('room-call-toggle-video').click();
+      await press(river, 'room-call-toggle-audio');
+      await press(kankan, 'room-call-toggle-video');
       await until('KanKan camera-off seen by River', async () => await attr(river, '[data-testid="room-call-tile"]', 'data-video') === 'off');
-      await kankan.getByTestId('room-call-toggle-video').click();
+      await press(kankan, 'room-call-toggle-video');
 
       // Text during the call, both ways (both chats start closed, as on /square).
-      await river.locator('[data-testid="room-chat-toggle"]').click();
+      await press(river, 'room-chat-toggle');
       await river.locator('[data-testid="room-chat-input"]').fill('hello from River');
       await river.locator('[data-testid="room-chat-input"]').press('Enter');
       await kankan.getByTestId('room-chat-unread').waitFor();
-      await kankan.getByTestId('room-chat-toggle').click();
+      await press(kankan, 'room-chat-toggle');
       await until('KanKan got the text', async () => (await chatTexts(kankan)).some((m) => m.startsWith('false:') && m.includes('hello from River')));
       await kankan.getByTestId('room-chat-input').fill('你好 River');
       await kankan.getByTestId('room-chat-input').press('Enter');
@@ -166,11 +170,10 @@ process.exitCode = await run([
       assert.match((await chatTexts(river))[0], /^true:小明/, 'own messages show our name, not "You"');
 
       // Layouts: one large; single (KanKan hidden but still playing).
-      await river.locator('[data-testid="room-layout-speaker"]').click();
       assert.equal(await attr(river, '[data-testid="room-call-tile"]', 'data-role'), 'main');
       assert.equal(await attr(river, '[data-testid="room-call-tile-self"]', 'data-role'), 'thumb');
       await river.locator('[data-testid="room-call-tile-self"]').click();
-      await river.locator('[data-testid="room-layout-solo"]').click();
+      await press(river, 'room-call-layout');
       assert.equal(await attr(river, '[data-testid="room-call-tile-self"]', 'data-role'), 'main');
       assert.equal(await attr(river, '[data-testid="room-call-tile"]', 'data-role'), 'hidden');
       assert.deepEqual(await river.locator('[data-testid="room-call-tile"]').evaluate((el) => {
@@ -180,13 +183,13 @@ process.exitCode = await run([
       const shown = await river.locator('[data-testid="room-call-tile-self"]').boundingBox();
       assert.ok(shown.width > 200 && shown.height > 150, 'the one shown fills the stage');
       await until('hidden peer still playing', () => remoteMediaFlowing(river, 1));
-      await river.locator('[data-testid="room-layout-grid"]').click();
+      await press(river, 'room-call-grid');
       assert.equal(await river.locator('[data-role="grid"]').count(), 2);
 
       // KanKan leaves; River leaves and its tab goes back to the article.
-      await kankan.getByTestId('room-call-leave').click();
+      await press(kankan, 'room-call-leave');
       await until('KanKan tile removed', async () => await river.locator('[data-testid="room-call-tile"]').count() === 0);
-      await river.locator('[data-testid="room-call-leave"]').click();
+      await press(river, 'room-call-leave');
       await until('the tab is the article again', async () => (await activeTab(app))?.url === article);
       assert.equal((await activeTab(app)).tab_id, tab.tab_id);
       await until('the call page is gone', () => roomPages(app).length === 0);
@@ -196,7 +199,7 @@ process.exitCode = await run([
       const again = await roomPage(app);
       await until('River rejoined', async () => await status(again) === 'joined');
       assert.equal(await again.locator('[data-testid="room-chat-message"]').count(), 0);
-      await again.locator('[data-testid="room-call-leave"]').click();
+      await press(again, 'room-call-leave');
       await until('the tab is the article again', async () => (await activeTab(app))?.url === article);
     } finally {
       await web?.close().catch(() => undefined);
@@ -238,7 +241,7 @@ process.exitCode = await run([
       });
       await until('joined', async () => await status(second) === 'joined');
 
-      await second.locator('[data-testid="room-call-leave"]').click();
+      await press(second, 'room-call-leave');
       await until('the room tab closed', async () => !(await tabs(app)).tabs.some((t) => t.tab_id === roomTab.tab_id));
       assert.equal((await tabs(app)).tabs.length, before);
     } finally {
@@ -266,7 +269,7 @@ process.exitCode = await run([
       await until('local camera in the cell', () => page.evaluate(() =>
         document.querySelector('[data-testid="room-call-tile-self"] video')?.videoWidth > 0));
 
-      await page.locator('[data-testid="room-call-leave"]').click();
+      await press(page, 'room-call-leave');
       await until('cell 1 shows its page again', async () => (await canvas())?.cells?.[1]?.url === b);
       assert.equal((await canvas()).cells[0].url, a);
       await until('the call page is gone', () => roomPages(app).length === 0);

@@ -87,7 +87,8 @@ it('Leave ends the call and then tells the shell', async () => {
   await openPage('#room=abc123');
   const leave = vi.spyOn(RoomCall.prototype, 'leave').mockResolvedValue();
   await act(() => { roomCallState.value = inCall(); });
-  expect($('room-call-waiting')).not.toBeNull();
+  // Alone: nothing to switch between.
+  expect($('room-call-layout')).toBeNull();
   await click($('room-call-leave'));
   expect(leave).toHaveBeenCalledOnce();
   await vi.waitFor(() => expect(posted).toEqual([{ room_call: 'left' }]));
@@ -101,38 +102,34 @@ it('the large tile falls back to the first peer, or yourself when alone', () => 
   expect(mainTile(['a'], 'self')).toBe('self');
 });
 
-it('switches between equal, speaker and single layouts; hidden people stay mounted', async () => {
+it('starts with one person large; speaker toggles the small pictures and gallery shows everyone', async () => {
   await openPage('#room=abc123');
   await act(() => { roomCallState.value = inCall({ participants: [peer('a'), peer('b')] }); });
   const roles = () => $$('[data-role]').map((el) => `${el.dataset.peerId ?? 'self'}:${el.dataset.role}`).sort();
+  expect(roles()).toEqual(['a:main', 'b:thumb', 'self:thumb']);
 
-  expect(host.querySelector<HTMLElement>('[data-layout]')!.dataset.layout).toBe('grid');
-  expect(roles()).toEqual(['a:grid', 'b:grid', 'self:grid']);
-
-  // Clicking a tile in the grid shows that person large.
-  await click(host.querySelector('[data-peer-id="b"]'));
-  expect(roles()).toEqual(['a:thumb', 'b:main', 'self:thumb']);
-  expect($('room-layout-speaker')!.getAttribute('aria-pressed')).toBe('true');
-
-  // A thumbnail swaps in.
+  // A small picture swaps in.
   await click($('room-call-tile-self'));
   expect(roles()).toEqual(['a:thumb', 'b:thumb', 'self:main']);
 
-  // Single: the others are hidden but their media elements are still there.
-  await click($('room-layout-solo'));
+  // Speaker again: the others are hidden but their media elements are still there.
+  await click($('room-call-layout'));
   expect(roles()).toEqual(['a:hidden', 'b:hidden', 'self:main']);
   expect(host.querySelectorAll('video')).toHaveLength(3);
+  await click($('room-call-layout'));
+  expect(roles()).toEqual(['a:thumb', 'b:thumb', 'self:main']);
 
-  // Clicking the large one goes to the next person.
-  await click(host.querySelector('[data-role="main"]'));
-  expect(roles()).toEqual(['a:main', 'b:hidden', 'self:hidden']);
+  await click($('room-call-grid'));
+  expect(roles()).toEqual(['a:grid', 'b:grid', 'self:grid']);
+  expect($('room-call-grid')!.getAttribute('aria-pressed')).toBe('true');
+
+  // Double-clicking someone in the gallery shows them large.
+  await act(() => { host.querySelector('[data-peer-id="b"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+  expect(roles()).toEqual(['a:thumb', 'b:main', 'self:thumb']);
 
   // A pinned person who leaves falls back to someone still here.
-  await act(() => { roomCallState.value = inCall({ participants: [peer('b')] }); });
-  expect(roles()).toEqual(['b:main', 'self:hidden']);
-
-  await click($('room-layout-grid'));
-  expect(roles()).toEqual(['b:grid', 'self:grid']);
+  await act(() => { roomCallState.value = inCall({ participants: [peer('a')] }); });
+  expect(roles()).toEqual(['a:main', 'self:thumb']);
 });
 
 it('sends chat with Enter, keeps Shift+Enter as a new line and says when no one is connected', async () => {

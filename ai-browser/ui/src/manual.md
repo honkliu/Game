@@ -151,7 +151,8 @@ Agree on a call in any chat, then use the room box in River's toolbar, just befo
 
 During the call:
 
-- The three icons at the top right (**Equal**, **Speaker**, **Single**) switch the layout: everyone the same size, one person large with the others small, or only one person (the others are hidden but still heard). Click a person to show them large; click the large one to move to the next person.
+- The video fills the page and the buttons float over it. They fade out after a few seconds; move the mouse or tap the video to bring them back.
+- **Speaker** (top right) shows one person large and the others as small pictures; click a small picture to make that person large. Press it again to see only the large person (the others are still heard), and once more to bring the small pictures back. **Gallery** shows everyone the same size; double-click someone there to show them large.
 - The chat icon at the bottom opens the chat, which sends text to everyone in the call; a red number counts unread messages. It is not part of River's AI and nothing is saved: the text is gone when the call ends.
 - The microphone and camera icons at the bottom turn them off and on (red means off). With more than one camera, the switch camera icon next to them moves to the other camera (front and back on a phone). The red phone leaves. Leaving puts back the page the call replaced.
 - Each person's name shows **Direct** when the media goes straight between you, or **Relay** when it goes through the relay server because a direct path could not be made.
