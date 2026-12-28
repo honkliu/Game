@@ -46,7 +46,7 @@ export function BrowserPreferences({ settings }: { settings: BrowserSettings }) 
       {check('always_show_full_url', 'Always show full URL')}
     </section>
     <section class="ag-card"><h2>Room calls</h2>
-      {text('room_server', 'Room server (signaling for 📹 room calls from the toolbar room box; empty restores the default)')}
+      {text('room_server', 'Room server (the KanKan site that 📹 room calls open on; empty restores the default)')}
     </section>
     <section class="ag-card"><h2>Privacy and storage</h2>
       {check('clear_history_on_exit', 'Clear history on exit')}

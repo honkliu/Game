@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SEARCH_TEMPLATE: &str = "http://talko.eastasia.cloudapp.azure.com:3010/ui/?q=%s";
-/// Signalling server for room calls (the KanKan API's anonymous `/hub/room`).
+/// The KanKan site whose `/square` page holds room calls.
 pub const DEFAULT_ROOM_SERVER: &str = "https://talko.eastasia.cloudapp.azure.com";
 /// Same cap as the room server's `RoomRegistry.MaxNameLength`.
 pub const ROOM_NAME_MAX: usize = 40;
@@ -252,7 +252,8 @@ fn normalize_room_server(input: &str) -> Option<String> {
         && url.fragment().is_none()
         && url.username().is_empty()
         && url.password().is_none();
-    ok.then(|| trimmed.to_string())
+    // Written the way a page's own address is, so call tabs are recognized by comparing.
+    ok.then(|| url.as_str().trim_end_matches('/').to_string())
 }
 
 /// Load settings, falling back to defaults. A corrupt file is *not* silently
@@ -426,7 +427,7 @@ mod tests {
         assert_eq!(s.room_server, DEFAULT_ROOM_SERVER);
         s.apply("room_server", &json!("  http://localhost:5001/ ")).unwrap();
         assert_eq!(s.room_server, "http://localhost:5001");
-        s.apply("room_server", &json!("https://e.com/kankan")).unwrap();
+        s.apply("room_server", &json!("https://E.com:443/kankan")).unwrap();
         assert_eq!(s.room_server, "https://e.com/kankan");
         for bad in ["ftp://e.com", "e.com", "https://e.com/?x=1", "https://u:p@e.com", "javascript:alert(1)"] {
             assert!(s.apply("room_server", &json!(bad)).is_err(), "{bad}");

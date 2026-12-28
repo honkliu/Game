@@ -1,129 +1,108 @@
-//! Room calls in a tab: `native://room?room=<id>&token=<t>` shows the call for that room
-//! (`pages/room.html`). Everyone who joins the same room id (and token) sees and hears
-//! everyone else; the room server only introduces the participants.
+//! Room calls: a call is KanKan's call page, `<room server>/square?room=<id>[&token=<t>][&name=<n>]`,
+//! which joins the room as soon as it opens. River only builds and recognizes that link.
+
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 
 use crate::tabs::NEWTAB_URL;
 
-const PREFIX: &str = "native://room?";
-pub const PAGE: &str = "room.html";
-
 /// 5–6 lowercase letters or digits, like KanKan's generated room ids.
-pub fn valid_room(room: &str) -> bool {
+fn valid_room(room: &str) -> bool {
     (5..=6).contains(&room.len()) && room.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// Optional, at most 4 lowercase letters or digits.
-pub fn valid_token(token: &str) -> bool {
+fn valid_token(token: &str) -> bool {
     token.len() <= 4 && token.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-pub fn room_url(room: &str, token: &str) -> Result<String, String> {
+/// The link that joins a room; an empty token or name is left out.
+pub fn call_url(server: &str, room: &str, token: &str, name: &str) -> Result<String, String> {
     if !valid_room(room) {
         return Err("Room id must be 5–6 lowercase letters or digits.".into());
     }
     if !valid_token(token) {
         return Err("Token must be at most 4 letters or digits.".into());
     }
-    Ok(if token.is_empty() { format!("{PREFIX}room={room}") } else { format!("{PREFIX}room={room}&token={token}") })
-}
-
-/// The room id and token of a room URL; `None` for anything else.
-pub fn parse(url: &str) -> Option<(String, String)> {
-    let query = url.strip_prefix(PREFIX)?;
-    let (mut room, mut token) = (None, None);
-    for pair in query.split('&') {
-        match pair.split_once('=') {
-            Some(("room", v)) if room.is_none() => room = Some(v),
-            Some(("token", v)) if token.is_none() => token = Some(v),
-            _ => return None,
-        }
+    let mut url = format!("{}?room={room}", form_url(server));
+    if !token.is_empty() {
+        url.push_str(&format!("&token={token}"));
     }
-    let (room, token) = (room?, token.unwrap_or(""));
-    (valid_room(room) && valid_token(token)).then(|| (room.to_string(), token.to_string()))
+    if !name.is_empty() {
+        url.push_str(&format!("&name={}", utf8_percent_encode(name, NON_ALPHANUMERIC)));
+    }
+    Ok(url)
 }
 
-pub fn is_room_url(url: &str) -> bool {
-    parse(url).is_some()
+/// The call page without a room: a form that joins nothing by itself.
+pub fn form_url(server: &str) -> String {
+    format!("{server}/square")
 }
 
-/// The bundled call page for a room URL, told which room server to use and the user's name
-/// (left out when empty, so the page makes one up).
-pub fn asset_url(url: &str, server: &str, name: &str) -> Option<String> {
-    let (room, token) = parse(url)?;
-    let encode = |s| percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC);
-    let name = if name.is_empty() { String::new() } else { format!("&name={}", encode(name)) };
-    Some(format!("asset://shell/pages/{PAGE}#server={}&room={room}&token={token}{name}", encode(server)))
+fn query<'a>(server: &str, url: &'a str) -> Option<&'a str> {
+    url.strip_prefix(server)?.strip_prefix("/square")?.trim_start_matches('/').strip_prefix('?')
 }
 
-/// The `native://room` URL a loaded call page stands for; `None` for anything else.
-pub fn page_room_url(page_url: &str) -> Option<String> {
-    if !crate::host::is_internal_page(page_url, PAGE) {
+/// Whether opening `url` joins a call on this room server.
+pub fn is_call_url(server: &str, url: &str) -> bool {
+    query(server, url).is_some_and(|q| q.split('&').any(|p| p.strip_prefix("room=").is_some_and(|v| !v.is_empty())))
+}
+
+/// A call link without the user's name, so it can be shown and shared; `None` for other pages.
+pub fn without_name(server: &str, url: &str) -> Option<String> {
+    if !is_call_url(server, url) {
         return None;
     }
-    let (_, fragment) = page_url.split_once('#')?;
-    let (mut room, mut token) = ("", "");
-    for pair in fragment.split('&') {
-        match pair.split_once('=') {
-            Some(("room", v)) => room = v,
-            Some(("token", v)) => token = v,
-            _ => {}
-        }
-    }
-    room_url(room, token).ok()
+    let kept: Vec<&str> = query(server, url)?.split('&').filter(|p| !p.starts_with("name=")).collect();
+    Some(format!("{}?{}", form_url(server), kept.join("&")))
 }
 
-/// Whether a tab showing `url` takes the call itself. Web pages, the new-tab page and an
-/// existing call do; other internal pages (settings, files, …) keep their tab.
+/// Whether a tab showing `url` takes the call itself. Web pages (a call too) and the new-tab
+/// page do; other internal pages (settings, files, …) keep their tab.
 pub fn can_host(url: &str) -> bool {
-    url == NEWTAB_URL || is_room_url(url) || !url.starts_with("native://")
+    url == NEWTAB_URL || !url.starts_with("native://")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const SERVER: &str = "https://e.com";
+
     #[test]
-    fn room_urls_round_trip_and_reject_anything_malformed() {
-        assert_eq!(room_url("abc123", "").unwrap(), "native://room?room=abc123");
-        assert_eq!(room_url("abc12", "x9").unwrap(), "native://room?room=abc12&token=x9");
-        assert_eq!(parse("native://room?room=abc123&token=x9"), Some(("abc123".into(), "x9".into())));
-        assert_eq!(parse("native://room?room=abc123"), Some(("abc123".into(), String::new())));
-        for bad in [
-            "native://room", "native://room?", "native://room?room=ABC123", "native://room?room=abcd",
-            "native://room?room=abc1234", "native://room?room=abc123&token=abcde", "native://room?room=abc123&x=1",
-            "native://room?room=abc123&room=def456", "native://room?room=abc%31", "https://room?room=abc123",
-        ] {
-            assert_eq!(parse(bad), None, "{bad}");
+    fn call_links_carry_the_room_and_only_what_was_typed() {
+        assert_eq!(call_url(SERVER, "abc123", "", "").unwrap(), "https://e.com/square?room=abc123");
+        assert_eq!(
+            call_url(SERVER, "abc12", "x9", "小 &=").unwrap(),
+            "https://e.com/square?room=abc12&token=x9&name=%E5%B0%8F%20%26%3D"
+        );
+        for (room, token) in [("ab", ""), ("abc1234", ""), ("ABC123", ""), ("abc123", "toolong"), ("abc123", "A1")] {
+            assert!(call_url(SERVER, room, token, "").is_err(), "{room}/{token}");
         }
-        assert!(room_url("ab", "").is_err());
-        assert!(room_url("abc123", "toolong").is_err());
-        assert!(room_url("abc123", "A1").is_err());
     }
 
     #[test]
-    fn the_call_page_gets_the_room_and_an_encoded_server() {
-        assert_eq!(
-            asset_url("native://room?room=abc123&token=x9", "http://localhost:5001", "").unwrap(),
-            "asset://shell/pages/room.html#server=http%3A%2F%2Flocalhost%3A5001&room=abc123&token=x9"
-        );
-        assert_eq!(
-            asset_url("native://room?room=abc123", "https://e.com", "小 &=").unwrap(),
-            "asset://shell/pages/room.html#server=https%3A%2F%2Fe%2Ecom&room=abc123&token=&name=%E5%B0%8F%20%26%3D"
-        );
-        assert_eq!(asset_url("native://settings", "http://localhost:5001", ""), None);
-        for loaded in [
-            "asset://shell/pages/room.html#server=x&room=abc123&token=x9",
-            "https://asset.shell/pages/room.html#server=x&room=abc123&token=x9&name=Bob",
+    fn only_links_that_join_on_this_server_are_calls() {
+        assert!(is_call_url(SERVER, "https://e.com/square?room=abc123&token=x9&name=Bob"));
+        for url in [
+            "https://e.com/square", "https://e.com/square?room=", "https://e.com/squares?room=abc123",
+            "https://e.com.evil.com/square?room=abc123", "https://other.com/square?room=abc123", "native://settings",
         ] {
-            assert_eq!(page_room_url(loaded).as_deref(), Some("native://room?room=abc123&token=x9"));
+            assert!(!is_call_url(SERVER, url), "{url}");
+            assert_eq!(without_name(SERVER, url), None, "{url}");
         }
-        assert_eq!(page_room_url("https://asset.shell/pages/room.html#room=BAD"), None);
-        assert_eq!(page_room_url("https://example.com/room.html#room=abc123"), None);
+    }
+
+    #[test]
+    fn the_shown_link_drops_only_the_name() {
+        assert_eq!(
+            without_name(SERVER, "https://e.com/square?room=abc123&token=x9&name=Bob").unwrap(),
+            "https://e.com/square?room=abc123&token=x9"
+        );
     }
 
     #[test]
     fn web_pages_and_new_tabs_host_a_call_but_internal_pages_do_not() {
-        for url in ["https://example.com/", "file:///C:/a.pdf", NEWTAB_URL, "native://room?room=abc123"] {
+        for url in ["https://example.com/", "file:///C:/a.pdf", NEWTAB_URL, "https://e.com/square?room=abc123"] {
             assert!(can_host(url), "{url}");
         }
         for url in ["native://settings", "native://files?path=C%3A%5C", "native://canvas"] {

@@ -147,17 +147,17 @@ This connects browser research to work in another application. Be clear about th
 
 ## Room calls: talk face to face
 
-Agree on a call in any chat, then use the room box in River's toolbar, just before ⚙. Optionally type your name in the name box. Leave the room box empty and click the camera icon to create a room, then send what appears in the box (the six-character room id, plus `/token` if you set one, e.g. `abc123/12`) to the others. They type the same `room/token` and click the camera icon. The call opens in the current tab, or in the focused canvas page; from an internal page such as Settings it opens in a new tab. Everyone in the room sees and hears everyone else.
+Agree on a call in any chat, then use the room box in River's toolbar, just before ⚙. Optionally type your name in the name box. Leave the room box empty and click the camera icon to create a room, then send what appears in the box (the six-character room id, plus `/token` if you set one, e.g. `abc123/12`) to the others. They type the same `room/token` and click the camera icon. The call opens in the current tab, or in the focused canvas page; from an internal page such as Settings it opens in a new tab. The first time, allow the camera and microphone when asked. The page's address is an invite link: anyone who opens it in a browser joins the room. Everyone in the room sees and hears everyone else.
 
 During the call:
 
 - The video fills the page and the buttons float over it. They fade out after a few seconds; move the mouse or tap the video to bring them back.
 - **Speaker** (top right) shows one person large and the others as small pictures; click a small picture to make that person large. Press it again to see only the large person (the others are still heard), and once more to bring the small pictures back. **Gallery** shows everyone the same size; double-click someone there to show them large.
 - The chat icon at the bottom opens the chat, which sends text to everyone in the call; a red number counts unread messages. It is not part of River's AI and nothing is saved: the text is gone when the call ends.
-- The microphone and camera icons at the bottom turn them off and on (red means off). With more than one camera, the switch camera icon next to them moves to the other camera (front and back on a phone). The red phone leaves. Leaving puts back the page the call replaced.
+- The microphone and camera icons at the bottom turn them off and on (red means off). With more than one camera, the switch camera icon next to them moves to the other camera (front and back on a phone). The red phone leaves. Afterwards, close the tab or go back to the page you had open.
 - Each person's name shows **Direct** when the media goes straight between you, or **Relay** when it goes through the relay server because a direct path could not be made.
 
-The token is optional (up to 4 letters or digits). A room that was created with a token refuses anyone with a different one. Calls are peer to peer; the room server only introduces the participants. You can change it in **Settings > General > Room calls**. KanKan users can join the same rooms from KanKan's chat header.
+The token is optional (up to 4 letters or digits). A room that was created with a token refuses anyone with a different one. Calls are peer to peer; the room server provides the call page and introduces the participants. You can change it in **Settings > General > Room calls**. KanKan users can join the same rooms from KanKan's chat header.
 
 ## Controls that shape a workflow
 

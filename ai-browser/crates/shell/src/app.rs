@@ -160,8 +160,6 @@ pub struct AppState {
     downloads: Vec<Download>,
     next_download_id: u64,
     download_owners: HashMap<u64, TabId>,
-    /// Tabs (or cells) a room call took over → the page they showed before, restored on Leave.
-    room_return: HashMap<TabId, String>,
     last_tab_prune: Instant,
     #[cfg(target_os = "macos")]
     download_destination: Rc<RefCell<PathBuf>>,
@@ -506,11 +504,10 @@ impl AppState {
             .tabs()
             .iter()
             .map(|t| {
-                // A restart never rejoins a call: the tab comes back as what it showed before.
-                if crate::room::is_room_url(&t.url) {
+                // A restart never rejoins a call: the tab comes back as the empty call form.
+                if crate::room::is_call_url(&self.settings.room_server, &t.url) {
                     let mut shown = t.clone();
-                    shown.url = self.room_return.get(&t.id).cloned().unwrap_or_else(|| tabs::NEWTAB_URL.to_string());
-                    shown.title = String::new();
+                    shown.url = crate::room::form_url(&self.settings.room_server);
                     session::tab_to_record(&shown, 0.0, now)
                 } else {
                     session::tab_to_record(t, t.scroll_y, now)
@@ -586,8 +583,6 @@ impl AppState {
             )
         } else if let Some(path) = crate::files::page_path(url) {
             files::asset_url(path.as_deref())
-        } else if let Some(page) = crate::room::asset_url(url, &self.settings.room_server, &self.settings.room_name) {
-            page
         } else {
             host::expand_internal(url, &host::newtab_url(&self.store))
         };
@@ -843,7 +838,7 @@ impl AppState {
                 id: id.0,
                 idle: live.last_used.elapsed(),
                 protected: !live.lifecycle_known || live.editing || live.playing
-                    || tab.is_some_and(|t| crate::room::is_room_url(&t.url))
+                    || tab.is_some_and(|t| crate::room::is_call_url(&self.settings.room_server, &t.url))
                     || tab.is_some_and(|t| t.member_of.and_then(|parent| self.canvas_of(parent))
                         .is_some_and(|cv| cv.contains(t.id) && cv.cell_of(t.id).is_none()))
                     || tab.is_some_and(|t| t.pinned || t.loading)
@@ -873,7 +868,6 @@ impl AppState {
     }
 
     fn wv_tab_close(&mut self, id: TabId) {
-        self.room_return.remove(&id);
         // Closing a page inside a canvas reveals its predecessor; the canvas closes
         // its pages first.
         if let Some(parent) = self.tabs.get(id).and_then(|t| t.member_of) {
@@ -939,26 +933,15 @@ impl AppState {
         let files_transition = self.tabs.get(tab).is_some_and(|t| {
             crate::files::page_path(&t.url).is_some() != crate::files::page_path(url).is_some()
         });
-        // Only a room page's webview may use the camera and microphone, and a fresh webview
-        // per room ends the previous call; so entering, switching or leaving a room rebuilds it.
         let resolved = self.resolve_url(url);
         let Some(t) = self.tabs.get_mut(tab) else { return };
         if t.canvas.is_some() {
             self.note(format!("navigate: tab {} is a canvas container, not a page", tab.0));
             return;
         }
-        let was_room = crate::room::is_room_url(&t.url);
-        let room_transition = was_room || crate::room::is_room_url(url);
-        if crate::room::is_room_url(url) {
-            if !was_room {
-                self.room_return.insert(tab, t.url.clone());
-            }
-        } else {
-            self.room_return.remove(&tab);
-        }
         t.url = url.to_string();
         t.loading = true;
-        if files_transition || room_transition {
+        if files_transition {
             self.live.remove(&tab);
             self.wv_webview_create(tab);
             self.apply_layout();
@@ -1756,14 +1739,10 @@ impl AppState {
                     }
                 }
             })
-            .with_navigation_handler({
-                let room = crate::room::is_room_url(&tab.url);
-                move |url| {
-                    #[cfg(not(target_os = "macos"))]
-                    let _ = proxy_nav.send_event(AppMessage::TabNavigated(id, url.clone()));
-                    // A call page never leaves its bundled document; a new address rebuilds it.
-                    !url.starts_with("view-source:") && (!room || is_asset_origin(&url))
-                }
+            .with_navigation_handler(move |url| {
+                #[cfg(not(target_os = "macos"))]
+                let _ = proxy_nav.send_event(AppMessage::TabNavigated(id, url.clone()));
+                !url.starts_with("view-source:")
             })
             .with_new_window_req_handler({
                 let proxy = proxy_dl.clone();
@@ -1800,16 +1779,6 @@ impl AppState {
                 }
             });
 
-        // The camera and microphone go to the bundled call page only (it cannot navigate
-        // away, see above); everything else keeps WebView2's normal prompt.
-        let builder = if crate::room::is_room_url(&tab.url) {
-            builder.with_permission_handler(|kind| match kind {
-                wry::PermissionKind::Camera | wry::PermissionKind::Microphone => wry::PermissionResponse::Allow,
-                _ => wry::PermissionResponse::Default,
-            })
-        } else {
-            builder
-        };
         let builder = platform::configure(builder, self.environment.as_ref(), false);
         let built = builder.build_as_child(window);
         // Put the shared environment back regardless of the outcome so the next
@@ -2038,7 +2007,6 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
         downloads: Vec::new(),
         next_download_id: 0,
         download_owners: HashMap::new(),
-        room_return: HashMap::new(),
         last_tab_prune: Instant::now(),
         shutting_down: false,
         shell: None,
@@ -2516,7 +2484,7 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
             }
             Event::UserEvent(AppMessage::PageProbe(tab, raw)) => {
                 let mut s = shared.borrow_mut();
-                if !s.fit_width_probe(tab, &raw) && !s.lifecycle_probe(tab, &raw) && !s.find_probe(tab, &raw) && !s.settings_probe(tab, &raw) && !s.room_probe(tab, &raw) {
+                if !s.fit_width_probe(tab, &raw) && !s.lifecycle_probe(tab, &raw) && !s.find_probe(tab, &raw) && !s.settings_probe(tab, &raw) {
                     s.ai_on_probe(tab, &raw);
                 }
             }
@@ -2912,8 +2880,8 @@ impl AppState {
             "native://settings".to_string()
         } else if let Some(path) = crate::files::page_path(url) {
             crate::files::page_url(path.as_deref())
-        } else if let Some(room) = crate::room::page_room_url(url) {
-            room
+        } else if let Some(link) = crate::room::without_name(&self.settings.room_server, url) {
+            link
         } else {
             url.to_string()
         };
@@ -2934,7 +2902,8 @@ impl AppState {
         if let Some(t) = self.tabs.get(id) {
             let url = t.url.clone();
             let title = t.display_title();
-            if should_record_history(&url) {
+            // A call link in history or suggestions would join the call again by accident.
+            if should_record_history(&url) && !crate::room::is_call_url(&self.settings.room_server, &url) {
                 let typed = self.typed_target.as_ref().is_some_and(|(tid, u)| {
                     *tid == id && same_page(u, &url)
                 });
