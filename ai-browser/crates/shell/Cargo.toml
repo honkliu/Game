@@ -54,6 +54,12 @@ Section "WebView2 Runtime"
 SectionEnd
 '''
 
+[features]
+# Measurement-only: lets `--proof` classify WebView2 processes by reading their
+# command line out of the PEB (ReadProcessMemory). Off in shipped builds because
+# that pattern trips antivirus heuristics (Trojan:Win32/Bearfoos!ml).
+process-introspection = []
+
 [[bin]]
 name = "river_browser"
 path = "src/main.rs"

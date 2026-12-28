@@ -14,7 +14,7 @@ use windows::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Shell::{
     ILClone, ILCreateFromPathW, ILFindLastID, ILRemoveLastID, SHOpenFolderAndSelectItems, ShellExecuteExW, ShellExecuteW,
@@ -130,11 +130,7 @@ pub fn working_set_bytes(pid: u32) -> u64 {
     // and `cb` is set to the size of the larger struct, which
     // GetProcessMemoryInfo accepts for PROCESS_MEMORY_COUNTERS_EX.
     unsafe {
-        let handle: HANDLE = match OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
-            false,
-            pid,
-        ) {
+        let handle: HANDLE = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
             Ok(h) => h,
             Err(_) => return 0,
         };
@@ -244,6 +240,7 @@ pub fn span_window(hwnd: isize, bounds: (i32, i32, u32, u32)) -> Result<WindowPl
 /// process. A real WebView2 command line is a few hundred bytes; the bound
 /// exists so a partial or torn read of `RTL_USER_PROCESS_PARAMETERS` cannot turn
 /// into a huge allocation. A line this long is truncated, not rejected.
+#[cfg(feature = "process-introspection")]
 const MAX_COMMAND_LINE_BYTES: usize = 1 << 15;
 
 /// What a process's command line says about its role, read from the PEB.
@@ -252,6 +249,7 @@ const MAX_COMMAND_LINE_BYTES: usize = 1 << 15;
 /// thing that separates the browser process from its children is the presence and
 /// value of `--type=`, and returning the full line would hand every caller a
 /// string containing our user-data path and every browser argument.
+#[cfg_attr(not(feature = "process-introspection"), allow(dead_code))]
 pub(crate) enum CommandLineType {
     /// The command line carried no `--type=` argument — for
     /// `msedgewebview2.exe`, the browser process itself.
@@ -277,6 +275,18 @@ pub(crate) enum CommandLineType {
 /// Called only from the `--proof` harness. It reaches into another process's
 /// memory through `ReadProcessMemory`, which is not a documented embedder API, so
 /// it must never run during normal browsing or on startup.
+///
+/// Compiled only with the `process-introspection` feature. Shipped binaries
+/// leave it out: a routine that opens other processes with `PROCESS_VM_READ`
+/// and walks their PEB is the signature antivirus ML models flag as a stealer,
+/// and the default build reports every process as `Unreadable` instead.
+#[cfg(not(feature = "process-introspection"))]
+pub(crate) fn command_line_type(_pid: u32) -> CommandLineType {
+    CommandLineType::Unreadable
+}
+
+/// See the feature-less variant above.
+#[cfg(feature = "process-introspection")]
 pub(crate) fn command_line_type(pid: u32) -> CommandLineType {
     // SAFETY: every pointer passed below is either a live local of the exact
     // size declared, or a pointer value that was itself read out of the target's
@@ -298,8 +308,11 @@ pub(crate) fn command_line_type(pid: u32) -> CommandLineType {
 /// too and is what this crate already uses for memory counters. Try limited
 /// first, then the documented one — a WebView2 child that refuses one may accept
 /// the other.
+#[cfg(feature = "process-introspection")]
 fn open_for_command_line(pid: u32) -> Option<windows::Win32::Foundation::HANDLE> {
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
     [
         PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ,
         PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
@@ -318,6 +331,7 @@ fn open_for_command_line(pid: u32) -> Option<windows::Win32::Foundation::HANDLE>
 /// # Safety
 /// `handle` must be a live handle to a process opened with query and VM read
 /// access.
+#[cfg(feature = "process-introspection")]
 unsafe fn read_command_line_type(handle: windows::Win32::Foundation::HANDLE) -> CommandLineType {
     use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
     use windows::Win32::System::Threading::{
@@ -392,6 +406,7 @@ unsafe fn read_command_line_type(handle: windows::Win32::Foundation::HANDLE) -> 
 /// argument. Split out so the classification rule is testable without a second
 /// process: a WebView2 browser process must land on `None` and a renderer on
 /// `Some("renderer")`.
+#[cfg(any(feature = "process-introspection", test))]
 fn type_arg_of(command_line: &str) -> Option<String> {
     command_line
         .split_whitespace()
@@ -405,6 +420,7 @@ fn type_arg_of(command_line: &str) -> Option<String> {
 /// `src` must be readable for `len` bytes in the process `handle` refers to,
 /// `dst` must be writable for `len` bytes in this process, and `handle` must be
 /// open to a live process with VM read access.
+#[cfg(feature = "process-introspection")]
 unsafe fn read_raw_at(
     handle: windows::Win32::Foundation::HANDLE,
     src: *const core::ffi::c_void,
