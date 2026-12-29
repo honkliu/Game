@@ -93,6 +93,27 @@ pub fn install_zoom_changed(webview: &wry::WebView, on_zoom: impl Fn(f64) + 'sta
     }
 }
 
+/// The runtime only announces that a page went full screen; resizing is the host's job.
+pub fn install_fullscreen_changed(webview: &wry::WebView, on_change: impl Fn(bool) + 'static) -> windows::core::Result<()> {
+    use webview2_com::ContainsFullScreenElementChangedEventHandler;
+    use wry::WebViewExtWindows;
+
+    unsafe {
+        let mut token = 0;
+        webview.controller().CoreWebView2()?.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |core, _| {
+                if let Some(core) = core {
+                    let mut fullscreen = Default::default();
+                    core.ContainsFullScreenElement(&mut fullscreen)?;
+                    on_change(fullscreen.as_bool());
+                }
+                Ok(())
+            })),
+            &mut token,
+        )
+    }
+}
+
 pub fn install_browser_shortcuts(webview: &wry::WebView, on_shortcut: impl Fn(crate::keys::Shortcut) + 'static) -> windows::core::Result<()> {
     use crate::keys::{self, Mods, Outcome, Shortcut};
     use webview2_com::AcceleratorKeyPressedEventHandler;

@@ -101,6 +101,8 @@ struct LiveTab {
     lifecycle_known: bool,
     editing: bool,
     playing: bool,
+    /// The page asked for full screen; only the active tab gets it.
+    fullscreen: bool,
     /// Scroll offset to apply on the next committed navigation (§6.4).
     pending_scroll: Option<f64>,
     /// Last bounds and corner radius applied to the page window; skips redundant re-shaping.
@@ -112,6 +114,11 @@ impl Drop for LiveTab {
 }
 
 impl LiveTab {
+    fn exit_fullscreen(&mut self) {
+        self.fullscreen = false;
+        let _ = self.webview.evaluate_script("document.exitFullscreen().catch(() => {})");
+    }
+
     fn read_content(&self, script: &str, range: (u64, u64), reply: impl Fn(String) + Send + 'static) -> Result<(), String> {
         #[cfg(windows)]
         if let Some(pdf) = &self.native_pdf {
@@ -173,6 +180,8 @@ pub struct AppState {
     window: Option<Window>,
     window_id: Option<WindowId>,
     window_displays: window_controls::DisplayCache,
+    /// Where the window was before a page went full screen; set only while one is.
+    fullscreen_from: Option<WindowRect>,
     #[cfg(windows)]
     window_span: Option<window_controls::SpanState>,
     /// Shared WebView2 environment for every page webview. Taken during a
@@ -250,6 +259,8 @@ pub enum AppMessage {
     RuntimeZoom(TabId, f64),
     #[cfg(windows)]
     PdfDetected(TabId, String),
+    #[cfg(windows)]
+    PageFullscreen(TabId, bool),
     PdfRequest(TabId, HttpRequest<Vec<u8>>, wry::RequestAsyncResponder),
     PageLoaded(TabId),
     /// A page asked for a new window (`target=_blank`, `window.open`): it becomes a tab.
@@ -431,8 +442,9 @@ impl AppState {
 
     fn layout(&self) -> layout::Layout {
         let (size, scale) = self.viewport();
-        let mut layout = layout::compute(size, scale, self.settings.tabs(), self.panel, self.overlay_rect);
-        if self.active.is_some_and(|tab| self.annotations_visible(tab)) {
+        let (tabs, panel) = self.chrome();
+        let mut layout = layout::compute(size, scale, tabs, panel, self.overlay_rect);
+        if tabs != layout::Tabs::Hidden && self.active.is_some_and(|tab| self.annotations_visible(tab)) {
             let height = layout::ANNOTATION_RULER_H.min(layout.page_h);
             layout.page_y += height;
             layout.page_h -= height;
@@ -515,16 +527,7 @@ impl AppState {
             })
             .collect();
         let groups: Vec<GroupRecord> = self.groups.iter().map(session::group_to_record).collect();
-        let rect = match &self.window {
-            Some(w) => WindowRect {
-                x: w.outer_position().map(|p| p.x).unwrap_or(80),
-                y: w.outer_position().map(|p| p.y).unwrap_or(60),
-                width: w.outer_size().width.max(320),
-                height: w.outer_size().height.max(240),
-                maximized: w.is_maximized(),
-            },
-            None => WindowRect::default(),
-        };
+        let rect = self.fullscreen_from.clone().unwrap_or_else(|| self.window_rect());
         let closed: Vec<ClosedRecord> = self
             .tabs
             .closed_snapshot()
@@ -980,6 +983,9 @@ impl AppState {
     // ---- 3. panels ------------------------------------------------------
 
     fn set_panel(&mut self, panel: Panel) {
+        if panel != Panel::None {
+            self.leave_fullscreen();
+        }
         self.annotation_editor = None;
         self.panel = panel;
         if panel != Panel::History {
@@ -1006,8 +1012,9 @@ impl AppState {
 
     fn wv_ui_palette_open(&mut self) {
         self.annotation_editor = None;
+        let (tabs, panel) = self.chrome();
         let l = layout::compute(
-            self.viewport().0, self.viewport().1, self.settings.tabs(), self.panel, Overlay::Palette,
+            self.viewport().0, self.viewport().1, tabs, panel, Overlay::Palette,
         );
         self.overlay_rect = Overlay::Palette;
         if let Some(ov) = self.overlay.as_ref() {
@@ -1027,8 +1034,9 @@ impl AppState {
         if self.annotation_editor.is_some() {
             return;
         }
+        let (tabs, panel) = self.chrome();
         let l = layout::compute(
-            self.viewport().0, self.viewport().1, self.settings.tabs(), self.panel, Overlay::Dropdown { x, y, w },
+            self.viewport().0, self.viewport().1, tabs, panel, Overlay::Dropdown { x, y, w },
         );
         self.overlay_rect = Overlay::Dropdown { x, y, w };
         if let Some(ov) = self.overlay.as_ref() {
@@ -1087,6 +1095,7 @@ impl AppState {
     }
 
     fn apply_layout(&mut self) {
+        self.sync_fullscreen();
         let l = self.layout();
         let ruler = self.active.filter(|&tab| self.annotations_visible(tab)).map(|tab| self.tab_geom(tab).0);
         if let Some(wv) = self.shell.as_ref() {
@@ -1116,6 +1125,10 @@ impl AppState {
             }
         }
         self.ai_layout_sidebar();
+        // The covered shell keeps its layout, so the toolbar is already right on return.
+        if self.fullscreen_tab().is_some() {
+            return;
+        }
         self.emit_raw(
             "shell",
             "shell.layout",
@@ -1221,6 +1234,9 @@ impl AppState {
     }
 
     fn wv_ui_shortcut(&mut self, name: &str, args: Value) {
+        if matches!(name, "focus_omnibox" | "cycle_focus" | "find" | "toggle_rail") {
+            self.leave_fullscreen();
+        }
         match name {
             "new_tab" => {
                 self.wv_tab_open(tabs::NEWTAB_URL, self.active, true);
@@ -1808,6 +1824,12 @@ impl AppState {
                     }) {
                         self.note(format!("Native PDF detection: {e}"));
                     }
+                    let proxy = self.proxy();
+                    if let Err(e) = crate::webview2::install_fullscreen_changed(&wv, move |fullscreen| {
+                        let _ = proxy.send_event(AppMessage::PageFullscreen(id, fullscreen));
+                    }) {
+                        self.note(format!("Full screen handler: {e}"));
+                    }
                 }
                 if let Err(e) = wv.set_bounds(layout::rect(geom.x, geom.y, geom.w, geom.h)) {
                     self.note(format!("tab bounds: {e}"));
@@ -1825,7 +1847,7 @@ impl AppState {
                     annotations: Default::default(),
                     #[cfg(windows)]
                     native_pdf: None,
-                    last_used: Instant::now(), lifecycle_known: false, editing: false, playing: false,
+                    last_used: Instant::now(), lifecycle_known: false, editing: false, playing: false, fullscreen: false,
                     shaped: Default::default(),
                 });
                 self.shape_tab(id);
@@ -2015,6 +2037,7 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
         window: None,
         window_id: None,
         window_displays: window_controls::DisplayCache::default(),
+        fullscreen_from: None,
         #[cfg(windows)]
         window_span: None,
         environment: None,
@@ -2416,6 +2439,10 @@ pub fn run_with(start_tick: u64, self_test_url: Option<String>, driver: Option<S
             #[cfg(windows)]
             Event::UserEvent(AppMessage::PdfDetected(id, url)) => {
                 shared.borrow_mut().start_native_pdf(id, &url);
+            }
+            #[cfg(windows)]
+            Event::UserEvent(AppMessage::PageFullscreen(id, fullscreen)) => {
+                shared.borrow_mut().page_fullscreen_changed(id, fullscreen);
             }
             Event::UserEvent(AppMessage::TabNavigated(id, url)) => {
                 let mut s = shared.borrow_mut();

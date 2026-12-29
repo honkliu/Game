@@ -18,6 +18,8 @@ pub enum Tabs {
     Strip,
     Rail,
     RailCollapsed,
+    /// A page is full screen: no tabs and no toolbar.
+    Hidden,
 }
 
 impl From<bool> for Tabs {
@@ -30,7 +32,7 @@ impl From<bool> for Tabs {
 impl Tabs {
     pub fn rail_w(self) -> i32 {
         match self {
-            Tabs::Strip => 0,
+            Tabs::Strip | Tabs::Hidden => 0,
             Tabs::Rail => RAIL_W,
             Tabs::RailCollapsed => RAIL_W_COLLAPSED,
         }
@@ -39,6 +41,7 @@ impl Tabs {
     pub fn header_h(self) -> i32 {
         match self {
             Tabs::Strip => TABSTRIP_H + HEADER_H,
+            Tabs::Hidden => 0,
             _ => HEADER_H,
         }
     }

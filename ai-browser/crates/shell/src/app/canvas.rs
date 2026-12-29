@@ -47,6 +47,9 @@ impl AppState {
     /// screen takes its cell body; any other page takes the whole page area (`None`:
     /// visibility is decided by `activate`).
     pub(super) fn tab_geom(&self, id: TabId) -> (Rc, Option<bool>) {
+        if let Some(page) = self.fullscreen_tab() {
+            return (self.canvas_area(), Some(id == page));
+        }
         if let Some((cv, geoms)) = self.canvas_geoms() {
             if let Some(cell) = cv.cell_of(id) {
                 let g = geoms[cell];

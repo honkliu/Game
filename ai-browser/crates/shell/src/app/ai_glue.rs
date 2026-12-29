@@ -1100,7 +1100,8 @@ impl AppState {
             self.annotation_editor = None;
         }
         let (size, scale) = self.viewport();
-        let l = layout::compute(size, scale, self.settings.tabs(), self.panel, which);
+        let (tabs, panel) = self.chrome();
+        let l = layout::compute(size, scale, tabs, panel, which);
         self.overlay_rect = which;
         if let Some(ov) = self.overlay.as_ref() {
             let _ = ov.set_bounds(layout::rect(l.overlay_x, l.overlay_y, l.overlay_w, l.overlay_h));
@@ -1174,7 +1175,7 @@ impl AppState {
     /// The side pane's webview, created on first use and docked right of the page.
     pub(super) fn ai_layout_sidebar(&mut self) {
         let l = self.layout();
-        if self.panel != Panel::Ai {
+        if self.chrome().1 != Panel::Ai {
             if let Some(sb) = self.sidebar.as_ref() {
                 let _ = sb.set_visible(false);
                 let _ = sb.set_bounds(layout::rect(0, 0, 0, 0));

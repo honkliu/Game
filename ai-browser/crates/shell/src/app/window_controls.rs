@@ -2,6 +2,9 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::AppState;
+use crate::layout::{Panel, Tabs};
+use crate::session::WindowRect;
+use crate::tabs::TabId;
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
@@ -331,7 +334,86 @@ impl AppState {
         Ok(())
     }
 
+    /// The page on screen, when it has gone full screen (a video, a presentation).
+    pub(super) fn fullscreen_tab(&self) -> Option<TabId> {
+        self.active
+            .filter(|id| self.live.get(id).is_some_and(|live| live.fullscreen))
+    }
+
+    /// The tab bar and docked panel to lay out; a full screen page has neither.
+    pub(super) fn chrome(&self) -> (Tabs, Panel) {
+        if self.fullscreen_tab().is_some() {
+            (Tabs::Hidden, Panel::None)
+        } else {
+            (self.settings.tabs(), self.panel)
+        }
+    }
+
+    pub(super) fn window_rect(&self) -> WindowRect {
+        let Some(window) = self.window.as_ref() else {
+            return WindowRect::default();
+        };
+        let position = window.outer_position().ok();
+        let size = window.outer_size();
+        WindowRect {
+            x: position.map_or(80, |p| p.x),
+            y: position.map_or(60, |p| p.y),
+            width: size.width.max(320),
+            height: size.height.max(240),
+            maximized: window.is_maximized(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn page_fullscreen_changed(&mut self, id: TabId, fullscreen: bool) {
+        let Some(live) = self.live.get_mut(&id) else {
+            return;
+        };
+        live.fullscreen = fullscreen;
+        if fullscreen {
+            // A canvas page may ask before its cell has taken focus.
+            self.wv_canvas_page_focus(id);
+        }
+        if fullscreen && self.active == Some(id) {
+            self.ai_hide_toolbar();
+            self.close_annotation_overlay(false);
+        }
+        self.apply_layout();
+    }
+
+    /// Bring the toolbar and panels back, for a command that needs them.
+    pub(super) fn leave_fullscreen(&mut self) {
+        let Some(live) = self.fullscreen_tab().and_then(|id| self.live.get_mut(&id)) else {
+            return;
+        };
+        live.exit_fullscreen();
+        self.apply_layout();
+    }
+
+    /// Match the window to the page on screen. A page left behind, by a tab switch or a
+    /// pop-up, does not stay full screen; a closed one takes its state with it.
+    pub(super) fn sync_fullscreen(&mut self) {
+        let active = self.active;
+        for (id, live) in self.live.iter_mut() {
+            if live.fullscreen && active != Some(*id) {
+                live.exit_fullscreen();
+            }
+        }
+        let want = self.fullscreen_tab().is_some();
+        if want == self.fullscreen_from.is_some() {
+            return;
+        }
+        self.fullscreen_from = want.then(|| self.window_rect());
+        if let Some(window) = self.window.as_ref() {
+            window.set_fullscreen(want.then_some(tao::window::Fullscreen::Borderless(None)));
+        }
+    }
+
     pub(super) fn window_geometry_changed(&mut self) {
+        // Full screen is temporary: the span and the saved geometry stay as they were.
+        if self.fullscreen_from.is_some() {
+            return;
+        }
         #[cfg(windows)]
         if let (Some(span), Some(window)) = (&self.window_span, &self.window) {
             if !window.is_minimized() {
